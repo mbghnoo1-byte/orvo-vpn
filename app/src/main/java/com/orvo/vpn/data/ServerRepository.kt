@@ -14,7 +14,8 @@ data class ProviderStatus(val label: String, val count: Int, val error: String? 
 data class RefreshResult(val servers: List<Server>, val statuses: List<ProviderStatus>, val updatedAt: Long)
 
 class ServerRepository(private val store: AppStore) {
-    suspend fun refresh(settings: AppSettings = store.readSettings()): RefreshResult {
+    suspend fun refresh(settings: AppSettings? = null): RefreshResult {
+        val settings = settings ?: store.readSettings()
         val providers = buildList<ServerProvider> {
             if (settings.useVpnGate) {
                 add(VpnGateProvider(listOf(VpnGateProvider.DEFAULT_URL) + settings.mirrorUrls))
