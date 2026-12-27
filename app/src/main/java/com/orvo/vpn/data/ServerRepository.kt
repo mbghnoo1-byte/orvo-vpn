@@ -14,15 +14,16 @@ data class ProviderStatus(val label: String, val count: Int, val error: String? 
 data class RefreshResult(val servers: List<Server>, val statuses: List<ProviderStatus>, val updatedAt: Long)
 
 class ServerRepository(private val store: AppStore) {
-    suspend fun refresh(settings: AppSettings = store.readSettings()): RefreshResult {
+    suspend fun refresh(settings: AppSettings? = null): RefreshResult {
+        val resolvedSettings = settings ?: store.readSettings()
         val providers = buildList<ServerProvider> {
-            if (settings.useVpnGate) {
-                add(VpnGateProvider(listOf(VpnGateProvider.DEFAULT_URL) + settings.mirrorUrls))
+            if (resolvedSettings.useVpnGate) {
+                add(VpnGateProvider(listOf(VpnGateProvider.DEFAULT_URL) + resolvedSettings.mirrorUrls))
             }
-            if (settings.useRemoteFeed && settings.remoteFeedUrl.isNotBlank()) {
-                add(RemoteFeedProvider(settings.remoteFeedUrl.trim()))
+            if (resolvedSettings.useRemoteFeed && resolvedSettings.remoteFeedUrl.isNotBlank()) {
+                add(RemoteFeedProvider(resolvedSettings.remoteFeedUrl.trim()))
             }
-            if (settings.localImports.isNotEmpty()) add(LocalOvpnProvider(settings.localImports))
+            if (resolvedSettings.localImports.isNotEmpty()) add(LocalOvpnProvider(resolvedSettings.localImports))
         }
         val available = mutableListOf<Server>()
         val statuses = mutableListOf<ProviderStatus>()
@@ -38,17 +39,17 @@ class ServerRepository(private val store: AppStore) {
             }
         }
         val sorted = available.distinctBy(Server::id)
-            .sortedByDescending { it.autoRankScore(settings.preferredProtocol) }
+            .sortedByDescending { it.autoRankScore(resolvedSettings.preferredProtocol) }
         val cachedAllowed = store.readCachedServers().filter { server ->
             when {
-                server.sourceLabel == "VPN Gate" -> settings.useVpnGate
-                server.sourceLabel == "ملف محلي" -> settings.localImports.any { it.id == server.id }
-                else -> settings.useRemoteFeed && settings.remoteFeedUrl.isNotBlank()
+                server.sourceLabel == "VPN Gate" -> resolvedSettings.useVpnGate
+                server.sourceLabel == "ملف محلي" -> resolvedSettings.localImports.any { it.id == server.id }
+                else -> resolvedSettings.useRemoteFeed && resolvedSettings.remoteFeedUrl.isNotBlank()
             }
         }
         val combined = if (statuses.any { it.error != null }) {
             (sorted + cachedAllowed.filterNot { old -> sorted.any { it.id == old.id } })
-                .sortedByDescending { it.autoRankScore(settings.preferredProtocol) }
+                .sortedByDescending { it.autoRankScore(resolvedSettings.preferredProtocol) }
         } else {
             sorted
         }
