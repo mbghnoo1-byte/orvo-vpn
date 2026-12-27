@@ -116,7 +116,8 @@ import com.orvo.vpn.domain.countryNameArabic
 import com.orvo.vpn.ui.theme.OrvoColors
 import com.orvo.vpn.ui.theme.OrvoTheme
 import com.orvo.vpn.vpn.OpenVpnController
-import com.tim.basevpn.state.ConnectionState
+import com.orvo.vpn.vpn.TrafficSnapshot
+import com.orvo.vpn.vpn.VpnUiState
 import java.text.SimpleDateFormat
 import java.util.Locale
 import kotlinx.coroutines.delay
@@ -157,6 +158,7 @@ private fun OrvoApp() {
     var autoConnectTriggered by remember { mutableStateOf(false) }
     val controller = remember { OpenVpnController(context) }
     val connectionState by controller.state.collectAsState()
+    val traffic by controller.traffic.collectAsState()
     val diagnosticLogs by controller.diagnosticLogs.collectAsState()
     val scope = rememberCoroutineScope()
 
@@ -215,7 +217,6 @@ private fun OrvoApp() {
         errorMessage = null
         controller.connect(
             candidates = withCredentials,
-            allowedApplications = settings.disallowedApplications.toSet(),
             autoFailover = settings.autoBest || settings.autoReconnect,
             autoReconnect = settings.autoReconnect,
             dnsOption = settings.dnsOption,
@@ -246,7 +247,7 @@ private fun OrvoApp() {
     }
     LaunchedEffect(settingsValue, servers.size) {
         if (settingsValue != null && settings.autoConnectOnLaunch && !autoConnectTriggered &&
-            servers.isNotEmpty() && connectionState == ConnectionState.DISCONNECTED
+            servers.isNotEmpty() && connectionState == VpnUiState.DISCONNECTED
         ) {
             autoConnectTriggered = true
             startConnection(null)
@@ -319,6 +320,7 @@ private fun OrvoApp() {
                         when (screen) {
                             AppScreen.HOME -> HomeScreen(
                                 state = connectionState,
+                                traffic = traffic,
                                 server = selected ?: servers.firstOrNull(),
                                 autoBest = settings.autoBest,
                                 error = errorMessage,
@@ -328,11 +330,11 @@ private fun OrvoApp() {
                                 onSettings = { screen = AppScreen.SETTINGS },
                                 onChooseServer = { screen = AppScreen.SERVERS },
                                 onPower = {
-                                    if (connectionState == ConnectionState.CONNECTED ||
-                                        connectionState == ConnectionState.CONNECTING
+                                    if (connectionState == VpnUiState.CONNECTED ||
+                                        connectionState == VpnUiState.CONNECTING
                                     ) {
                                         controller.disconnect()
-                                    } else if (connectionState != ConnectionState.DISCONNECTING) {
+                                    } else if (connectionState != VpnUiState.DISCONNECTING) {
                                         startConnection(null)
                                     }
                                 }
@@ -346,7 +348,7 @@ private fun OrvoApp() {
                                 onSelectCountry = { bestInCountry ->
                                     selected = bestInCountry
                                     screen = AppScreen.HOME
-                                    if (connectionState == ConnectionState.DISCONNECTED) {
+                                    if (connectionState == VpnUiState.DISCONNECTED) {
                                         startConnection(bestInCountry)
                                     }
                                 }
@@ -480,7 +482,8 @@ private suspend fun refresh(
 
 @Composable
 private fun HomeScreen(
-    state: ConnectionState,
+    state: VpnUiState,
+    traffic: TrafficSnapshot,
     server: Server?,
     autoBest: Boolean,
     error: String?,
@@ -491,55 +494,20 @@ private fun HomeScreen(
     onChooseServer: () -> Unit,
     onPower: () -> Unit
 ) {
-    val context = LocalContext.current
     var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
     var connectedAt by remember { mutableLongStateOf(0L) }
-    var lastRx by remember { mutableLongStateOf(-1L) }
-    var lastTx by remember { mutableLongStateOf(-1L) }
-    var sessionBaseRx by remember { mutableLongStateOf(0L) }
-    var sessionBaseTx by remember { mutableLongStateOf(0L) }
-    var rxRate by remember { mutableLongStateOf(0L) }
-    var txRate by remember { mutableLongStateOf(0L) }
-    var rxTotal by remember { mutableLongStateOf(0L) }
-    var txTotal by remember { mutableLongStateOf(0L) }
 
     LaunchedEffect(state) {
-        if (state == ConnectionState.CONNECTED) {
-            val startWallTime = context.getSharedPreferences(
-                OpenVpnController.NOTIFICATION_PREFS,
-                android.content.Context.MODE_MULTI_PROCESS
-            ).getLong("connected_at", System.currentTimeMillis())
-            connectedAt = SystemClock.elapsedRealtime() - (System.currentTimeMillis() - startWallTime).coerceAtLeast(0)
-            lastRx = TrafficStats.getUidRxBytes(android.os.Process.myUid()).coerceAtLeast(0)
-            lastTx = TrafficStats.getUidTxBytes(android.os.Process.myUid()).coerceAtLeast(0)
-            sessionBaseRx = lastRx
-            sessionBaseTx = lastTx
-            rxTotal = 0
-            txTotal = 0
-            rxRate = 0
-            txRate = 0
-        } else if (state == ConnectionState.DISCONNECTED) {
-            connectedAt = 0
-            rxRate = 0
-            txRate = 0
-            rxTotal = 0
-            txTotal = 0
+        if (state == VpnUiState.CONNECTED) {
+            if (connectedAt == 0L) connectedAt = SystemClock.elapsedRealtime()
+        } else if (state == VpnUiState.DISCONNECTED) {
+            connectedAt = 0L
         }
     }
     LaunchedEffect(state) {
-        while (state == ConnectionState.CONNECTED) {
+        while (state == VpnUiState.CONNECTED) {
             delay(1_000)
             now = SystemClock.elapsedRealtime()
-            val rx = TrafficStats.getUidRxBytes(android.os.Process.myUid()).coerceAtLeast(0)
-            val tx = TrafficStats.getUidTxBytes(android.os.Process.myUid()).coerceAtLeast(0)
-            if (lastRx >= 0 && lastTx >= 0) {
-                rxRate = (rx - lastRx).coerceAtLeast(0)
-                txRate = (tx - lastTx).coerceAtLeast(0)
-            }
-            lastRx = rx
-            lastTx = tx
-            rxTotal = (rx - sessionBaseRx).coerceAtLeast(0)
-            txTotal = (tx - sessionBaseTx).coerceAtLeast(0)
         }
     }
 
@@ -598,7 +566,7 @@ private fun HomeScreen(
                 ) {
                     Text("حالة الاتصال", color = OrvoColors.Text, fontWeight = FontWeight.SemiBold)
                     LtrText(
-                        text = if (state == ConnectionState.CONNECTED) {
+                        text = if (state == VpnUiState.CONNECTED) {
                             formatDuration((now - connectedAt).coerceAtLeast(0) / 1_000)
                         } else {
                             "00:00:00"
@@ -611,8 +579,8 @@ private fun HomeScreen(
                 Spacer(Modifier.height(12.dp))
                 HorizontalDivider(color = OrvoColors.Border)
                 Spacer(Modifier.height(10.dp))
-                MetricRow("التنزيل", "${formatRate(rxRate)}  •  ${formatBytes(rxTotal)}")
-                MetricRow("الرفع", "${formatRate(txRate)}  •  ${formatBytes(txTotal)}")
+                MetricRow("التنزيل", "${formatRate(traffic.rxRateBps)}  •  ${formatBytes(traffic.rxTotalBytes)}")
+                MetricRow("الرفع", "${formatRate(traffic.txRateBps)}  •  ${formatBytes(traffic.txTotalBytes)}")
             }
         }
         if (!error.isNullOrBlank()) {
@@ -637,7 +605,7 @@ private fun HomeScreen(
 }
 
 @Composable
-private fun PowerButton(state: ConnectionState, onClick: () -> Unit) {
+private fun PowerButton(state: VpnUiState, onClick: () -> Unit) {
     val color = statusColor(state)
     val glow = Brush.linearGradient(listOf(OrvoColors.Glow.copy(alpha = 0.24f), OrvoColors.AccentDark.copy(alpha = 0.03f)))
     val pulse by rememberInfiniteTransition(label = "vpn-pulse").animateFloat(
@@ -658,7 +626,7 @@ private fun PowerButton(state: ConnectionState, onClick: () -> Unit) {
         Icon(
             Icons.Default.PowerSettingsNew,
             contentDescription = "اتصال VPN",
-            tint = if (state == ConnectionState.CONNECTED) OrvoColors.Glow else color,
+            tint = if (state == VpnUiState.CONNECTED) OrvoColors.Glow else color,
             modifier = Modifier.size(68.dp)
         )
     }

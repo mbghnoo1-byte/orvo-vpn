@@ -15,4 +15,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "ORVO-VPN"
-include(":app")
+include(":app", ":vpnLib")

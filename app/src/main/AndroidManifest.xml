@@ -9,6 +9,7 @@
     <application
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
+        android:extractNativeLibs="true"
         android:fullBackupContent="@xml/backup_rules"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
@@ -26,22 +27,17 @@
             </intent-filter>
         </activity>
 
-        <receiver
-            android:name=".vpn.DisconnectReceiver"
-            android:exported="false" />
-        <receiver
-            android:name=".vpn.NotificationStatusReceiver"
-            android:exported="false"
-            android:process=":openvpn" />
         <service
-            android:name="com.tim.openvpn.service.OpenVPNService"
-            android:exported="true"
+            android:name="de.blinkt.openvpn.core.OpenVPNService"
+            android:exported="false"
             android:foregroundServiceType="specialUse"
-            android:permission="android.permission.BIND_VPN_SERVICE"
-            tools:node="merge">
+            android:permission="android.permission.BIND_VPN_SERVICE">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="vpn" />
+            <intent-filter>
+                <action android:name="android.net.VpnService" />
+            </intent-filter>
         </service>
     </application>
 </manifest>

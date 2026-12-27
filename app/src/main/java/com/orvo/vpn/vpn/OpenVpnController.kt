@@ -1,25 +1,24 @@
 package com.orvo.vpn.vpn
 
-import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.VpnService
-import android.os.Build
 import com.orvo.vpn.domain.DnsOption
 import com.orvo.vpn.domain.MtuOption
 import com.orvo.vpn.domain.OvpnConfig
 import com.orvo.vpn.domain.Server
-import com.tim.basevpn.state.ConnectionState
-import com.tim.openvpn.configuration.OpenVPNConfig
-import com.tim.openvpn.connection.OpenVPNConnection
-import com.tim.openvpn.service.OpenVPNService
+import de.blinkt.openvpn.core.ConfigParser
+import de.blinkt.openvpn.core.ConnectionStatus
+import de.blinkt.openvpn.core.LogItem
+import de.blinkt.openvpn.core.OpenVPNService
+import de.blinkt.openvpn.core.ProfileManager
+import de.blinkt.openvpn.core.VPNLaunchHelper
+import de.blinkt.openvpn.core.VpnStatus
+import java.io.StringReader
 import java.net.InetSocketAddress
 import java.net.Socket
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -34,18 +33,35 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+enum class VpnUiState {
+    DISCONNECTED,
+    CONNECTING,
+    CONNECTED,
+    DISCONNECTING,
+    PERMISSION_NOT_GRANTED
+}
+
+data class TrafficSnapshot(
+    val rxRateBps: Long = 0L,
+    val txRateBps: Long = 0L,
+    val rxTotalBytes: Long = 0L,
+    val txTotalBytes: Long = 0L
+)
+
 class OpenVpnController(context: Context) {
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val connection = OpenVPNConnection(appContext, ::onEngineState)
-    private val mutableState = MutableStateFlow(ConnectionState.DISCONNECTED)
-    val state: StateFlow<ConnectionState> = mutableState
 
-    private val mutableLogs = MutableStateFlow<List<String>>(emptyList())
+    private val mutableState = MutableStateFlow(VpnUiState.DISCONNECTED)
+    val state: StateFlow<VpnUiState> = mutableState
+
+    private val mutableTraffic = MutableStateFlow(TrafficSnapshot())
+    val traffic: StateFlow<TrafficSnapshot> = mutableTraffic
+
+    private val mutableLogs = MutableStateFlow<List<String>>(DiagLogger.readAll(appContext))
     val diagnosticLogs: StateFlow<List<String>> = mutableLogs
 
     private var candidates: List<Server> = emptyList()
-    private var allowedApps: Set<String> = emptySet()
     private var dnsOption: DnsOption = DnsOption.AUTO
     private var ipv6LeakProtection: Boolean = true
     private var mtuOption: MtuOption = MtuOption.AUTO
@@ -58,15 +74,39 @@ class OpenVpnController(context: Context) {
     private var autoFailover = true
     private var autoReconnect = true
     private var reconnectCount = 0
-    private var restoreActiveState = false
     private var errorCallback: ((String) -> Unit)? = null
     private var timeoutJob: Job? = null
     private var probeJob: Job? = null
     private var reconnectJob: Job? = null
 
+    private val stateListener = VpnStatus.StateListener { status, logMessage, _, level ->
+        scope.launch {
+            onEngineState(status, logMessage, level)
+        }
+    }
+
+    private val byteCountListener = VpnStatus.ByteCountListener { totalIn, totalOut, diffIn, diffOut ->
+        mutableTraffic.value = TrafficSnapshot(
+            rxRateBps = (diffIn / 2).coerceAtLeast(0L),
+            txRateBps = (diffOut / 2).coerceAtLeast(0L),
+            rxTotalBytes = totalIn.coerceAtLeast(0L),
+            txTotalBytes = totalOut.coerceAtLeast(0L)
+        )
+    }
+
+    private val logListener = VpnStatus.LogListener { item: LogItem ->
+        val msg = item.getString(appContext)
+        if (msg.isNotBlank()) {
+            DiagLogger.log(appContext, "ovpn", msg)
+            mutableLogs.value = DiagLogger.readAll(appContext)
+        }
+    }
+
     init {
+        VpnStatus.addStateListener(stateListener)
+        VpnStatus.addByteCountListener(byteCountListener)
+        VpnStatus.addLogListener(logListener)
         syncState()
-        connection.bindService(true)
     }
 
     fun clearLogs() {
@@ -84,31 +124,20 @@ class OpenVpnController(context: Context) {
     }
 
     fun syncState() {
-        val prefs = appContext.getSharedPreferences(NOTIFICATION_PREFS, Context.MODE_MULTI_PROCESS)
         val systemActive = isSystemVpnActive()
-        val notifActive = hasActiveNotification()
-        val savedStatus = prefs.getString("status", "disconnected")
-        if (systemActive && notifActive && savedStatus == "connected") {
+        if (systemActive && VpnStatus.isVPNActive()) {
             connected = true
-            restoreActiveState = true
-            mutableState.value = ConnectionState.CONNECTED
-            runCatching { connection.bindService(true) }
+            mutableState.value = VpnUiState.CONNECTED
         } else if (!systemActive && !attemptInProgress) {
             connected = false
-            restoreActiveState = false
-            if (mutableState.value != ConnectionState.DISCONNECTED) {
-                mutableState.value = ConnectionState.DISCONNECTED
-            }
-            if (savedStatus != "disconnected") {
-                prefs.edit().putString("status", "disconnected").remove("connected_at").apply()
-                publishNotification("disconnected")
+            if (mutableState.value != VpnUiState.DISCONNECTED) {
+                mutableState.value = VpnUiState.DISCONNECTED
             }
         }
     }
 
     fun connect(
         candidates: List<Server>,
-        allowedApplications: Set<String> = emptySet(),
         autoFailover: Boolean,
         autoReconnect: Boolean = true,
         dnsOption: DnsOption = DnsOption.AUTO,
@@ -127,7 +156,6 @@ class OpenVpnController(context: Context) {
         timeoutJob?.cancel()
         this.manualDisconnect = false
         this.reconnectCount = 0
-        this.allowedApps = allowedApplications
         this.autoFailover = autoFailover
         this.autoReconnect = autoReconnect
         this.dnsOption = dnsOption
@@ -135,7 +163,6 @@ class OpenVpnController(context: Context) {
         this.mtuOption = mtuOption
         this.compatibilityMode = compatibilityMode
         this.errorCallback = onError
-        this.restoreActiveState = false
 
         val permissionIntent = VpnService.prepare(appContext)
         if (permissionIntent != null) {
@@ -146,7 +173,7 @@ class OpenVpnController(context: Context) {
             return
         }
 
-        mutableState.value = ConnectionState.CONNECTING
+        mutableState.value = VpnUiState.CONNECTING
         probeJob = scope.launch {
             val ranked = prioritizeReachable(candidates.take(10)).take(MAX_ATTEMPTS)
             this@OpenVpnController.candidates = ranked
@@ -161,7 +188,7 @@ class OpenVpnController(context: Context) {
         } else {
             attemptInProgress = false
             connected = false
-            mutableState.value = ConnectionState.PERMISSION_NOT_GRANTED
+            mutableState.value = VpnUiState.PERMISSION_NOT_GRANTED
             logDiag("VPN permission denied by user")
             errorCallback?.invoke("يلزم منح صلاحية VPN للاتصال")
         }
@@ -175,13 +202,20 @@ class OpenVpnController(context: Context) {
         reconnectJob?.cancel()
         attemptInProgress = false
         connected = false
-        restoreActiveState = false
-        mutableState.value = ConnectionState.DISCONNECTED
+        mutableState.value = VpnUiState.DISCONNECTED
+        mutableTraffic.value = TrafficSnapshot()
         logDiag("Manual disconnect requested")
-        appContext.getSharedPreferences(NOTIFICATION_PREFS, Context.MODE_MULTI_PROCESS)
-            .edit().putString("status", "disconnected").remove("connected_at").apply()
-        publishNotification("disconnected")
-        OpenVPNService.stopService(appContext)
+        stopVpnService()
+    }
+
+    private fun stopVpnService() {
+        runCatching {
+            ProfileManager.setConntectedVpnProfileDisconnected(appContext)
+            val intent = Intent(appContext, OpenVPNService::class.java).apply {
+                action = OpenVPNService.DISCONNECT_VPN
+            }
+            appContext.startService(intent)
+        }
     }
 
     private suspend fun prioritizeReachable(pool: List<Server>): List<Server> = withContext(Dispatchers.IO) {
@@ -213,17 +247,14 @@ class OpenVpnController(context: Context) {
 
     private fun startEngine() {
         val server = candidates.getOrNull(candidateIndex) ?: run {
-            mutableState.value = ConnectionState.DISCONNECTED
+            mutableState.value = VpnUiState.DISCONNECTED
             errorCallback?.invoke("تعذر الاتصال بالسيرفر، يرجى المحاولة مجدداً")
             return
         }
         val currentAttempt = ++attemptId
         attemptInProgress = true
         connected = false
-        mutableState.value = ConnectionState.CONNECTING
-        appContext.getSharedPreferences(NOTIFICATION_PREFS, Context.MODE_MULTI_PROCESS)
-            .edit().putString("status", "connecting").remove("connected_at").apply()
-        publishNotification("connecting")
+        mutableState.value = VpnUiState.CONNECTING
 
         val (finalConfig, appliedOptions) = if (compatibilityMode) {
             server.config to listOf("compat-mode")
@@ -237,25 +268,24 @@ class OpenVpnController(context: Context) {
         }
         logDiag("Attempt #$currentAttempt (${candidateIndex + 1}/${candidates.size}): ${server.countryCode} ${server.protocol}:${server.port} [${appliedOptions.joinToString(", ")}]")
 
-        runCatching {
-            OpenVPNService.startService(
-                appContext,
-                OpenVPNConfig(
-                    name = server.name,
-                    host = server.host,
-                    port = server.port,
-                    type = if (server.protocol == "TCP") "tcp-client" else "udp",
-                    configuration = finalConfig
-                ),
-                OrvoVpnNotification::class.java.name,
-                allowedApps.toTypedArray()
-            )
-            connection.bindService(true)
-        }.onFailure { err ->
-            logDiag("startService failed: ${err.javaClass.simpleName}: ${err.message}")
-            tryNext("تعذر تشغيل خدمة VPN")
+        try {
+            val parser = ConfigParser()
+            parser.parseConfig(StringReader(finalConfig))
+            val profile = parser.convertProfile()
+            profile.mName = "ORVO VPN"
+            profile.mUsername = server.username.ifBlank { "vpn" }
+            profile.mPassword = server.password.ifBlank { "vpn" }
+            profile.mProfileCreator = appContext.packageName
+            ProfileManager.setTemporaryProfile(appContext, profile)
+            VPNLaunchHelper.startOpenVpn(profile, appContext, "ORVO VPN", true)
+        } catch (c: CancellationException) {
+            throw c
+        } catch (err: Exception) {
+            logDiag("Launch failed: ${err.javaClass.simpleName}: ${err.message}")
+            tryNext("تعذر تشغيل محرك VPN")
             return
         }
+
         timeoutJob?.cancel()
         timeoutJob = scope.launch {
             delay(CONNECT_TIMEOUT_MS)
@@ -266,43 +296,44 @@ class OpenVpnController(context: Context) {
         }
     }
 
-    private fun onEngineState(newState: ConnectionState) {
-        if (newState == ConnectionState.DISCONNECTED && restoreActiveState) {
-            restoreActiveState = false
-            if (isSystemVpnActive()) return
-        }
-        logDiag("Engine state -> $newState")
-        val prefs = appContext.getSharedPreferences(NOTIFICATION_PREFS, Context.MODE_MULTI_PROCESS)
-        when (newState) {
-            ConnectionState.CONNECTED -> {
+    private fun onEngineState(status: String?, logMessage: String?, level: ConnectionStatus?) {
+        val rawLevel = level?.name ?: "UNKNOWN"
+        logDiag("Engine state -> $rawLevel (${status ?: ""})")
+
+        when (level) {
+            ConnectionStatus.LEVEL_CONNECTED -> {
                 connected = true
                 attemptInProgress = false
                 reconnectCount = 0
                 timeoutJob?.cancel()
-                mutableState.value = ConnectionState.CONNECTED
-                val now = System.currentTimeMillis()
-                prefs.edit()
-                    .putString("status", "connected")
-                    .putLong("connected_at", now)
-                    .apply()
-                publishNotification("connected", now)
+                mutableState.value = VpnUiState.CONNECTED
             }
-            ConnectionState.DISCONNECTED -> {
-                val wasConnected = connected
+            ConnectionStatus.LEVEL_AUTH_FAILED -> {
                 connected = false
                 if (attemptInProgress && !manualDisconnect) {
+                    tryNext("فشل التحقق من بيانات السيرفر")
+                } else {
+                    mutableState.value = VpnUiState.DISCONNECTED
+                    errorCallback?.invoke("فشل التحقق من بيانات السيرفر")
+                }
+            }
+            ConnectionStatus.LEVEL_NOTCONNECTED,
+            ConnectionStatus.LEVEL_NONETWORK -> {
+                val wasConnected = connected
+                connected = false
+                mutableTraffic.value = TrafficSnapshot()
+                if (attemptInProgress && !manualDisconnect) {
                     val capturedAttempt = attemptId
-                    mutableState.value = ConnectionState.CONNECTING
                     scope.launch {
                         delay(800)
                         if (attemptId == capturedAttempt && attemptInProgress && !connected && !manualDisconnect) {
-                            tryNext("تعذر الاتصال بالسيرفر (فشل أو انقطاع المصافحة)")
+                            tryNext("تعذر الاتصال بالسيرفر (${logMessage ?: "انقطاع"})")
                         }
                     }
                 } else if (wasConnected && !manualDisconnect && autoReconnect && reconnectCount < MAX_RECONNECTS) {
                     reconnectCount++
                     logDiag("Unexpected drop; auto-reconnect #$reconnectCount")
-                    mutableState.value = ConnectionState.CONNECTING
+                    mutableState.value = VpnUiState.CONNECTING
                     reconnectJob?.cancel()
                     reconnectJob = scope.launch {
                         delay(2_000L * reconnectCount)
@@ -311,24 +342,18 @@ class OpenVpnController(context: Context) {
                         }
                     }
                 } else {
-                    mutableState.value = ConnectionState.DISCONNECTED
-                    prefs.edit().putString("status", "disconnected").remove("connected_at").apply()
-                    publishNotification("disconnected")
-                    if (isSystemVpnActive()) {
-                        OpenVPNService.stopService(appContext)
-                    }
+                    mutableState.value = VpnUiState.DISCONNECTED
                 }
             }
-            ConnectionState.CONNECTING -> {
-                if (!manualDisconnect) {
-                    mutableState.value = ConnectionState.CONNECTING
-                    prefs.edit().putString("status", "connecting").apply()
-                    publishNotification("connecting")
+            ConnectionStatus.LEVEL_CONNECTING_SERVER_REPLIED,
+            ConnectionStatus.LEVEL_CONNECTING_NO_SERVER_REPLY_YET,
+            ConnectionStatus.LEVEL_START,
+            ConnectionStatus.LEVEL_WAITING_FOR_USER_INPUT -> {
+                if (!manualDisconnect && !connected) {
+                    mutableState.value = VpnUiState.CONNECTING
                 }
             }
-            else -> {
-                mutableState.value = newState
-            }
+            else -> Unit
         }
     }
 
@@ -338,18 +363,15 @@ class OpenVpnController(context: Context) {
         if (!autoFailover || candidateIndex + 1 >= candidates.size) {
             attemptInProgress = false
             connected = false
-            mutableState.value = ConnectionState.DISCONNECTED
-            appContext.getSharedPreferences(NOTIFICATION_PREFS, Context.MODE_MULTI_PROCESS)
-                .edit().putString("status", "disconnected").remove("connected_at").apply()
-            publishNotification("disconnected")
-            OpenVPNService.stopService(appContext)
+            mutableState.value = VpnUiState.DISCONNECTED
+            stopVpnService()
             logDiag("All attempts exhausted: $reason")
             errorCallback?.invoke(reason)
             return
         }
 
         attemptInProgress = false
-        OpenVPNService.stopService(appContext)
+        stopVpnService()
         candidateIndex++
         scope.launch {
             delay(1_800)
@@ -365,26 +387,10 @@ class OpenVpnController(context: Context) {
             ?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
     }
 
-    private fun hasActiveNotification(): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return false
-        val manager = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        return manager.activeNotifications.any { it.id == OrvoVpnNotification.NOTIFICATION_ID }
-    }
-
-    private fun publishNotification(status: String, connectedAt: Long = 0L) {
-        appContext.sendBroadcast(
-            Intent(appContext, NotificationStatusReceiver::class.java)
-                .putExtra(NotificationStatusReceiver.EXTRA_STATUS, status)
-                .putExtra(NotificationStatusReceiver.EXTRA_CONNECTED_AT, connectedAt)
-        )
-    }
-
     companion object {
         private const val CONNECT_TIMEOUT_MS = 20_000L
         private const val PROBE_TIMEOUT_MS = 1_500
         private const val MAX_ATTEMPTS = 5
         private const val MAX_RECONNECTS = 2
-        private const val MAX_LOG_ENTRIES = 80
-        const val NOTIFICATION_PREFS = "orvo_notification"
     }
 }
