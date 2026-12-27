@@ -67,12 +67,15 @@ internal fun validateHttpsUrl(rawUrl: String): URL {
     val addresses = InetAddress.getAllByName(host)
     require(addresses.isNotEmpty()) { "تعذر حل عنوان الخادم" }
     addresses.forEach { addr ->
+        val raw = addr.address
+        val isCgnat = raw.size == 4 && (raw[0].toInt() and 0xFF) == 100 && (raw[1].toInt() and 0xC0) == 64
         require(
             !addr.isLoopbackAddress &&
                 !addr.isSiteLocalAddress &&
                 !addr.isLinkLocalAddress &&
                 !addr.isAnyLocalAddress &&
-                !addr.isMulticastAddress
+                !addr.isMulticastAddress &&
+                !isCgnat
         ) {
             "عنوان غير مسموح به"
         }

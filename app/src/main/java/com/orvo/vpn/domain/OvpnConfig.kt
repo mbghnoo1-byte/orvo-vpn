@@ -12,13 +12,13 @@ object OvpnConfig {
     private val blockedDirectives = setOf(
         "script-security", "up", "down", "ipchange", "route-up", "route-pre-down",
         "client-connect", "client-disconnect", "auth-user-pass-verify", "learn-address",
-        "tls-verify", "plugin", "setenv", "cd", "chroot", "management", "config",
+        "tls-verify", "plugin", "setenv", "setenv-safe", "cd", "chroot", "management", "config",
         "writepid", "log", "log-append", "status", "daemon", "inetd", "askpass",
         "crl-verify", "dh", "extra-certs", "pkcs12", "secret", "http-proxy-user-pass",
-        "block-outside-dns", "block-ipv6"
+        "verify-client-cert", "block-outside-dns", "block-ipv6"
     )
 
-    private val inlineOnlyDirectives = setOf("ca", "cert", "key", "tls-auth", "tls-crypt")
+    private val inlineOnlyDirectives = setOf("ca", "cert", "key", "tls-auth", "tls-crypt", "tls-crypt-v2")
 
     fun decode(value: String): String? {
         if (value.length > MAX_CONFIG_CHARS * 2) return null

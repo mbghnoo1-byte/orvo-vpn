@@ -92,6 +92,7 @@ class OpenVpnController(context: Context) {
             connected = true
             restoreActiveState = true
             mutableState.value = ConnectionState.CONNECTED
+            runCatching { connection.bindService(true) }
         } else if (!systemActive && !attemptInProgress) {
             connected = false
             restoreActiveState = false
@@ -249,6 +250,7 @@ class OpenVpnController(context: Context) {
                 OrvoVpnNotification::class.java.name,
                 allowedApps.toTypedArray()
             )
+            connection.bindService(true)
         }.onFailure { err ->
             logDiag("startService failed: ${err.javaClass.simpleName}: ${err.message}")
             tryNext("تعذر تشغيل خدمة VPN")

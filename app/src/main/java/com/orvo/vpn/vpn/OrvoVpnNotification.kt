@@ -23,6 +23,7 @@ class OrvoVpnNotification(
 
     override fun start() {
         startedAt = System.currentTimeMillis()
+        installCrashHandler()
         DiagLogger.log(service, "svc", "Notification.start() in :openvpn")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             notificationManager.createNotificationChannel(
@@ -39,6 +40,23 @@ class OrvoVpnNotification(
         )
     }
 
+    private fun installCrashHandler() {
+        val current = Thread.getDefaultUncaughtExceptionHandler()
+        if (current !is OrvoCrashHandler) {
+            Thread.setDefaultUncaughtExceptionHandler(OrvoCrashHandler(service.applicationContext, current))
+        }
+    }
+
+    private class OrvoCrashHandler(
+        private val appContext: android.content.Context,
+        private val previous: Thread.UncaughtExceptionHandler?
+    ) : Thread.UncaughtExceptionHandler {
+        override fun uncaughtException(t: Thread, e: Throwable) {
+            DiagLogger.log(appContext, "svc", "CRASH in ${t.name}: ${e.javaClass.simpleName}: ${e.message}")
+            previous?.uncaughtException(t, e)
+        }
+    }
+
     override fun stop() {
         DiagLogger.log(service, "svc", "Notification.stop() in :openvpn")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
@@ -51,6 +69,9 @@ class OrvoVpnNotification(
     }
 
     override fun createNotification(description: String): Notification {
+        if (description.isNotBlank()) {
+            DiagLogger.log(service, "svc", "ovpn -> $description")
+        }
         val prefs = service.getSharedPreferences(
             OpenVpnController.NOTIFICATION_PREFS,
             android.content.Context.MODE_MULTI_PROCESS

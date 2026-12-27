@@ -190,7 +190,7 @@ private fun OrvoApp() {
     val startConnection: (Server?) -> Unit = { targetServer ->
         val ranked = servers.sortedByDescending { it.autoRankScore(settings.preferredProtocol) }
         val current = targetServer ?: selected ?: ranked.firstOrNull()
-        val sameCountry = if (current != null && (!settings.autoBest || targetServer != null)) {
+        val sameCountry = if (current != null) {
             ranked.filter { it.countryCode.equals(current.countryCode, ignoreCase = true) }
         } else {
             emptyList()
@@ -1009,6 +1009,11 @@ private fun SettingsScreen(
                             SettingSwitch("وضع التوافق (إعدادات السيرفر بدون إضافات)", settings.compatibilityMode) {
                                 save(settings.copy(compatibilityMode = it))
                             }
+                            Text(
+                                "يتجاوز مؤقتاً حقن DNS وحظر IPv6 لأغراض الاختبار فقط مع بقاء الحماية الأمنية مفعّلة.",
+                                color = OrvoColors.SecondaryText,
+                                fontSize = 11.sp
+                            )
                             Text("مصادر السيرفرات", color = OrvoColors.SecondaryText, fontSize = 12.sp)
                             SettingSwitch("VPN Gate", settings.useVpnGate) { save(settings.copy(useVpnGate = it)) }
                             SettingSwitch("خلاصة JSON عن بُعد", settings.useRemoteFeed) { save(settings.copy(useRemoteFeed = it)) }
