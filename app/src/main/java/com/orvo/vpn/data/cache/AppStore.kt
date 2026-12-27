@@ -7,6 +7,8 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.orvo.vpn.domain.AppSettings
+import com.orvo.vpn.domain.DnsOption
+import com.orvo.vpn.domain.MtuOption
 import com.orvo.vpn.domain.OvpnImport
 import com.orvo.vpn.domain.PreferredProtocol
 import com.orvo.vpn.domain.Server
@@ -28,9 +30,18 @@ class AppStore(context: Context) {
             mirrorUrls = prefs[Keys.MIRRORS].orEmpty().lines().map(String::trim).filter(String::isNotBlank),
             remoteFeedUrl = prefs[Keys.REMOTE_URL].orEmpty(),
             autoBest = prefs[Keys.AUTO_BEST] ?: true,
+            autoConnectOnLaunch = prefs[Keys.AUTO_CONNECT_ON_LAUNCH] ?: false,
+            autoReconnect = prefs[Keys.AUTO_RECONNECT] ?: true,
             preferredProtocol = runCatching {
                 PreferredProtocol.valueOf(prefs[Keys.PROTOCOL] ?: "AUTO")
             }.getOrDefault(PreferredProtocol.AUTO),
+            dnsOption = runCatching {
+                DnsOption.valueOf(prefs[Keys.DNS_OPTION] ?: "AUTO")
+            }.getOrDefault(DnsOption.AUTO),
+            ipv6LeakProtection = prefs[Keys.IPV6_LEAK_PROTECTION] ?: true,
+            mtuOption = runCatching {
+                MtuOption.valueOf(prefs[Keys.MTU_OPTION] ?: "AUTO")
+            }.getOrDefault(MtuOption.AUTO),
             defaultUsername = prefs[Keys.DEFAULT_USERNAME].orEmpty(),
             defaultPassword = prefs[Keys.DEFAULT_PASSWORD].orEmpty(),
             disallowedApplications = prefs[Keys.DISALLOWED_APPS].orEmpty()
@@ -43,6 +54,10 @@ class AppStore(context: Context) {
         decodeServers(prefs[Keys.SERVER_CACHE].orEmpty())
     }
 
+    val lastUpdatedAt: Flow<Long> = dataStore.data.map { prefs ->
+        prefs[Keys.LAST_UPDATED_AT] ?: 0L
+    }
+
     suspend fun saveSettings(settings: AppSettings) {
         dataStore.edit { prefs ->
             prefs[Keys.USE_VPN_GATE] = settings.useVpnGate
@@ -50,7 +65,12 @@ class AppStore(context: Context) {
             prefs[Keys.MIRRORS] = settings.mirrorUrls.joinToString("\n")
             prefs[Keys.REMOTE_URL] = settings.remoteFeedUrl
             prefs[Keys.AUTO_BEST] = settings.autoBest
+            prefs[Keys.AUTO_CONNECT_ON_LAUNCH] = settings.autoConnectOnLaunch
+            prefs[Keys.AUTO_RECONNECT] = settings.autoReconnect
             prefs[Keys.PROTOCOL] = settings.preferredProtocol.name
+            prefs[Keys.DNS_OPTION] = settings.dnsOption.name
+            prefs[Keys.IPV6_LEAK_PROTECTION] = settings.ipv6LeakProtection
+            prefs[Keys.MTU_OPTION] = settings.mtuOption.name
             prefs[Keys.DEFAULT_USERNAME] = settings.defaultUsername
             prefs[Keys.DEFAULT_PASSWORD] = settings.defaultPassword
             prefs[Keys.DISALLOWED_APPS] = settings.disallowedApplications.joinToString("\n")
@@ -59,7 +79,10 @@ class AppStore(context: Context) {
     }
 
     suspend fun saveServers(servers: List<Server>) {
-        dataStore.edit { it[Keys.SERVER_CACHE] = encodeServers(servers) }
+        dataStore.edit {
+            it[Keys.SERVER_CACHE] = encodeServers(servers)
+            it[Keys.LAST_UPDATED_AT] = System.currentTimeMillis()
+        }
     }
 
     suspend fun clearCache() {
@@ -161,11 +184,17 @@ class AppStore(context: Context) {
         val MIRRORS = stringPreferencesKey("mirror_urls")
         val REMOTE_URL = stringPreferencesKey("remote_feed_url")
         val AUTO_BEST = androidx.datastore.preferences.core.booleanPreferencesKey("auto_best")
+        val AUTO_CONNECT_ON_LAUNCH = androidx.datastore.preferences.core.booleanPreferencesKey("auto_connect_on_launch")
+        val AUTO_RECONNECT = androidx.datastore.preferences.core.booleanPreferencesKey("auto_reconnect")
         val PROTOCOL = stringPreferencesKey("preferred_protocol")
+        val DNS_OPTION = stringPreferencesKey("dns_option")
+        val IPV6_LEAK_PROTECTION = androidx.datastore.preferences.core.booleanPreferencesKey("ipv6_leak_protection")
+        val MTU_OPTION = stringPreferencesKey("mtu_option")
         val DEFAULT_USERNAME = stringPreferencesKey("default_username")
         val DEFAULT_PASSWORD = stringPreferencesKey("default_password")
         val DISALLOWED_APPS = stringPreferencesKey("disallowed_apps")
         val LOCAL_IMPORTS = stringPreferencesKey("local_imports")
         val SERVER_CACHE = stringPreferencesKey("server_cache")
+        val LAST_UPDATED_AT = androidx.datastore.preferences.core.longPreferencesKey("last_updated_at")
     }
 }

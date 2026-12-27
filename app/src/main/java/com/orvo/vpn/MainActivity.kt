@@ -7,26 +7,28 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.activity.ComponentActivity
-import androidx.activity.compose.setContent
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -35,21 +37,22 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.PowerSettingsNew
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -68,6 +71,8 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -83,20 +88,24 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
-import com.orvo.vpn.data.ProviderStatus
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.orvo.vpn.data.ServerRepository
 import com.orvo.vpn.data.cache.AppStore
 import com.orvo.vpn.domain.AppSettings
+import com.orvo.vpn.domain.DnsOption
+import com.orvo.vpn.domain.MtuOption
 import com.orvo.vpn.domain.OvpnConfig
 import com.orvo.vpn.domain.OvpnImport
 import com.orvo.vpn.domain.PreferredProtocol
@@ -108,6 +117,7 @@ import com.orvo.vpn.ui.theme.OrvoColors
 import com.orvo.vpn.ui.theme.OrvoTheme
 import com.orvo.vpn.vpn.OpenVpnController
 import com.tim.basevpn.state.ConnectionState
+import java.text.SimpleDateFormat
 import java.util.Locale
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -123,33 +133,48 @@ class MainActivity : ComponentActivity() {
 
 private enum class AppScreen(val title: String) {
     HOME("الرئيسية"),
-    SERVERS("الدول والسيرفرات"),
+    SERVERS("الدول"),
     SETTINGS("الإعدادات")
 }
 
 @Composable
 private fun OrvoApp() {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val store = remember { AppStore(context) }
     val repository = remember { ServerRepository(store) }
     val settingsValue by store.settings.collectAsState(initial = null)
     val settings = settingsValue ?: AppSettings()
     val cached by store.cachedServers.collectAsState(initial = emptyList())
+    val storedUpdatedAt by store.lastUpdatedAt.collectAsState(initial = 0L)
     val servers = remember { mutableStateListOf<Server>() }
-    var sourceStatuses by remember { mutableStateOf(emptyList<ProviderStatus>()) }
     var refreshedAt by remember { mutableLongStateOf(0L) }
     var refreshing by remember { mutableStateOf(false) }
+    var initialFetchDone by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf<Server?>(null) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var screen by remember { mutableStateOf(AppScreen.HOME) }
+    var autoConnectTriggered by remember { mutableStateOf(false) }
     val controller = remember { OpenVpnController(context) }
     val connectionState by controller.state.collectAsState()
     val scope = rememberCoroutineScope()
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                controller.syncState()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     val refreshNow: () -> Unit = {
         scope.launch {
-            refresh(repository, settings, servers, { sourceStatuses = it }, { refreshedAt = it }) {
+            refresh(repository, settings, servers, { refreshedAt = it }) {
                 refreshing = it
             }
+            initialFetchDone = true
         }
     }
 
@@ -160,9 +185,38 @@ private fun OrvoApp() {
         ActivityResultContracts.RequestPermission()
     ) { }
 
+    val startConnection: (Server?) -> Unit = { targetServer ->
+        val ranked = servers.sortedByDescending { it.autoRankScore(settings.preferredProtocol) }
+        val current = targetServer ?: selected ?: ranked.firstOrNull()
+        val available = if (settings.autoBest && targetServer == null) {
+            ranked
+        } else {
+            listOfNotNull(current) + ranked.filterNot { it.id == current?.id }
+        }
+        val withCredentials = available.map { server ->
+            val user = settings.defaultUsername.ifBlank { server.username }
+            val password = settings.defaultPassword.ifBlank { server.password }
+            server.copy(config = OvpnConfig.parse(server.config, user, password).config)
+        }
+        errorMessage = null
+        controller.connect(
+            candidates = withCredentials,
+            allowedApplications = settings.disallowedApplications.toSet(),
+            autoFailover = settings.autoBest || settings.autoReconnect,
+            dnsOption = settings.dnsOption,
+            ipv6LeakProtection = settings.ipv6LeakProtection,
+            mtu = settings.mtuOption.mtu,
+            onPermissionRequired = { vpnPermissionLauncher.launch(it) },
+            onError = { errorMessage = it }
+        )
+    }
+
     LaunchedEffect(settingsValue != null) {
-        if (settingsValue != null) refresh(repository, settings, servers, { sourceStatuses = it }, { refreshedAt = it }) {
-            refreshing = it
+        if (settingsValue != null) {
+            refresh(repository, settings, servers, { refreshedAt = it }) {
+                refreshing = it
+            }
+            initialFetchDone = true
         }
     }
     LaunchedEffect(cached) {
@@ -173,6 +227,14 @@ private fun OrvoApp() {
     }
     LaunchedEffect(servers.map(Server::id)) {
         if (selected?.id !in servers.map(Server::id)) selected = servers.firstOrNull()
+    }
+    LaunchedEffect(settingsValue, servers.size) {
+        if (settingsValue != null && settings.autoConnectOnLaunch && !autoConnectTriggered &&
+            servers.isNotEmpty() && connectionState == ConnectionState.DISCONNECTED
+        ) {
+            autoConnectTriggered = true
+            startConnection(null)
+        }
     }
     LaunchedEffect(Unit) {
         if (Build.VERSION.SDK_INT >= 33 &&
@@ -191,110 +253,190 @@ private fun OrvoApp() {
                 val name = queryDisplayName(context, uri)
                 scope.launch {
                     val current = store.readSettings()
-                    store.saveSettings(current.copy(localImports = current.localImports + OvpnImport(
-                        id = "local-${System.currentTimeMillis()}",
-                        name = name,
-                        config = text
-                    )))
+                    store.saveSettings(
+                        current.copy(
+                            localImports = current.localImports + OvpnImport(
+                                id = "local-${System.currentTimeMillis()}",
+                                name = name,
+                                config = text
+                            )
+                        )
+                    )
                 }
             }.onFailure { errorMessage = it.message ?: "ملف OpenVPN غير صالح" }
         }
     }
 
     OrvoTheme {
-        androidx.compose.runtime.CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
-            Scaffold(
-                containerColor = OrvoColors.Background,
-                contentWindowInsets = WindowInsets.statusBars,
-                bottomBar = {
-                    NavigationBar(
-                        containerColor = OrvoColors.Surface,
-                        windowInsets = WindowInsets.navigationBars
-                    ) {
-                        AppScreen.entries.forEach { item ->
-                            NavigationBarItem(
-                                selected = screen == item,
-                                onClick = { screen = item },
-                                icon = {
-                                    when (item) {
-                                        AppScreen.HOME -> Icon(Icons.Default.PowerSettingsNew, null)
-                                        AppScreen.SERVERS -> Icon(Icons.Default.Search, null)
-                                        AppScreen.SETTINGS -> Icon(Icons.Default.Settings, null)
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+            if (servers.isEmpty() && (settingsValue == null || refreshing || !initialFetchDone)) {
+                InitialSplashScreen()
+            } else if (servers.isEmpty() && initialFetchDone && !refreshing) {
+                EmptyServersErrorScreen(onRetry = refreshNow)
+            } else {
+                Scaffold(
+                    containerColor = OrvoColors.Background,
+                    contentWindowInsets = WindowInsets.statusBars,
+                    bottomBar = {
+                        NavigationBar(
+                            containerColor = OrvoColors.Surface,
+                            windowInsets = WindowInsets.navigationBars
+                        ) {
+                            AppScreen.entries.forEach { item ->
+                                NavigationBarItem(
+                                    selected = screen == item,
+                                    onClick = { screen = item },
+                                    icon = {
+                                        when (item) {
+                                            AppScreen.HOME -> Icon(Icons.Default.PowerSettingsNew, null)
+                                            AppScreen.SERVERS -> Icon(Icons.Rounded.Public, null)
+                                            AppScreen.SETTINGS -> Icon(Icons.Default.Settings, null)
+                                        }
+                                    },
+                                    label = { Text(item.title) }
+                                )
+                            }
+                        }
+                    }
+                ) { padding ->
+                    Column(Modifier.fillMaxSize().padding(padding)) {
+                        when (screen) {
+                            AppScreen.HOME -> HomeScreen(
+                                state = connectionState,
+                                server = selected ?: servers.firstOrNull(),
+                                autoBest = settings.autoBest,
+                                error = errorMessage,
+                                onDismissError = { errorMessage = null },
+                                onRefresh = refreshNow,
+                                refreshing = refreshing,
+                                onSettings = { screen = AppScreen.SETTINGS },
+                                onChooseServer = { screen = AppScreen.SERVERS },
+                                onPower = {
+                                    if (connectionState == ConnectionState.CONNECTED ||
+                                        connectionState == ConnectionState.CONNECTING
+                                    ) {
+                                        controller.disconnect()
+                                    } else if (connectionState != ConnectionState.DISCONNECTING) {
+                                        startConnection(null)
                                     }
+                                }
+                            )
+                            AppScreen.SERVERS -> CountriesScreen(
+                                servers = servers,
+                                settings = settings,
+                                selected = selected,
+                                refreshing = refreshing,
+                                onRefresh = refreshNow,
+                                onSelectCountry = { bestInCountry ->
+                                    selected = bestInCountry
+                                    screen = AppScreen.HOME
+                                    if (connectionState == ConnectionState.DISCONNECTED) {
+                                        startConnection(bestInCountry)
+                                    }
+                                }
+                            )
+                            AppScreen.SETTINGS -> SettingsScreen(
+                                settings = settings,
+                                store = store,
+                                repository = repository,
+                                lastUpdatedAt = if (refreshedAt > 0L) refreshedAt else storedUpdatedAt,
+                                onImport = {
+                                    launcher.launch(
+                                        arrayOf("application/x-openvpn-profile", "application/octet-stream", "text/plain")
+                                    )
                                 },
-                                label = { Text(item.title) }
+                                onError = { errorMessage = it },
+                                onRefresh = refreshNow,
+                                onClearCache = {
+                                    scope.launch {
+                                        repository.clearCache()
+                                        servers.clear()
+                                        selected = null
+                                        initialFetchDone = false
+                                        refreshNow()
+                                    }
+                                }
                             )
                         }
                     }
                 }
-            ) { padding ->
-                Column(Modifier.fillMaxSize().padding(padding)) {
-                    when (screen) {
-                        AppScreen.HOME -> HomeScreen(
-                            state = connectionState,
-                            server = selected ?: servers.firstOrNull(),
-                            error = errorMessage,
-                            onDismissError = { errorMessage = null },
-                            onRefresh = refreshNow,
-                            refreshing = refreshing,
-                            onSettings = { screen = AppScreen.SETTINGS },
-                            onChooseServer = { screen = AppScreen.SERVERS },
-                            onTryAnother = {
-                                errorMessage = null
-                                controller.tryAnother { vpnPermissionLauncher.launch(it) }
-                            },
-                            onPower = {
-                                if (connectionState == ConnectionState.CONNECTED ||
-                                    connectionState == ConnectionState.CONNECTING
-                                ) {
-                                    controller.disconnect()
-                                } else if (connectionState != ConnectionState.DISCONNECTING) {
-                                    val ranked = servers.sortedByDescending { it.autoRankScore(settings.preferredProtocol) }
-                                    val current = selected ?: ranked.firstOrNull()
-                                    val available = if (settings.autoBest) ranked else {
-                                        listOfNotNull(current) + ranked.filterNot { it.id == current?.id }
-                                    }
-                                    val withCredentials = available.map { server ->
-                                        val user = settings.defaultUsername.ifBlank { server.username }
-                                        val password = settings.defaultPassword.ifBlank { server.password }
-                                        server.copy(config = OvpnConfig.parse(server.config, user, password).config)
-                                    }
-                                    controller.connect(
-                                        withCredentials,
-                                        settings.disallowedApplications.toSet(),
-                                        autoFailover = settings.autoBest,
-                                        onPermissionRequired = { vpnPermissionLauncher.launch(it) }
-                                    ) { errorMessage = it }
-                                }
-                            }
-                        )
-                        AppScreen.SERVERS -> ServersScreen(
-                            servers = servers,
-                            settings = settings,
-                            selected = selected,
-                            statuses = sourceStatuses,
-                            refreshedAt = refreshedAt,
-                            refreshing = refreshing,
-                            onRefresh = refreshNow,
-                            onSelect = { selected = it; screen = AppScreen.HOME }
-                        )
-                        AppScreen.SETTINGS -> SettingsScreen(
-                            settings = settings,
-                            store = store,
-                            repository = repository,
-                            onImport = { launcher.launch(arrayOf("application/x-openvpn-profile", "application/octet-stream", "text/plain")) },
-                            onError = { errorMessage = it },
-                            onRefresh = refreshNow,
-                            onClearCache = {
-                                scope.launch {
-                                    repository.clearCache()
-                                    servers.clear()
-                                    selected = null
-                                }
-                            }
-                        )
-                    }
+            }
+        }
+    }
+}
+
+@Composable
+private fun InitialSplashScreen() {
+    val pulse by rememberInfiniteTransition(label = "splash-pulse").animateFloat(
+        initialValue = 0.88f,
+        targetValue = 1.04f,
+        animationSpec = infiniteRepeatable(tween(1_100), RepeatMode.Reverse),
+        label = "splash"
+    )
+    Box(
+        modifier = Modifier.fillMaxSize().background(OrvoColors.Background),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(20.dp),
+            modifier = Modifier.padding(32.dp)
+        ) {
+            Box(
+                modifier = Modifier.size(120.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Canvas(Modifier.fillMaxSize()) {
+                    drawCircle(OrvoColors.Glow.copy(alpha = 0.14f), radius = size.minDimension / 2 * pulse)
+                    drawCircle(
+                        OrvoColors.Glow,
+                        radius = size.minDimension / 2 - 4.dp.toPx(),
+                        style = androidx.compose.ui.graphics.drawscope.Stroke(2.5.dp.toPx())
+                    )
                 }
+                Icon(
+                    Icons.Default.PowerSettingsNew,
+                    contentDescription = null,
+                    tint = OrvoColors.Glow,
+                    modifier = Modifier.size(48.dp)
+                )
+            }
+            Text("أوريفو VPN", fontSize = 26.sp, fontWeight = FontWeight.Bold, color = OrvoColors.Text)
+            CircularProgressIndicator(
+                modifier = Modifier.size(28.dp),
+                strokeWidth = 2.5.dp,
+                color = OrvoColors.Glow
+            )
+            Text(
+                "جاري تجهيز أفضل السيرفرات...",
+                fontSize = 14.sp,
+                color = OrvoColors.SecondaryText,
+                textAlign = TextAlign.Center
+            )
+        }
+    }
+}
+
+@Composable
+private fun EmptyServersErrorScreen(onRetry: () -> Unit) {
+    Box(
+        modifier = Modifier.fillMaxSize().background(OrvoColors.Background),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+            modifier = Modifier.padding(32.dp)
+        ) {
+            Text("تعذر تحميل السيرفرات", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = OrvoColors.Text)
+            Text(
+                "يرجى التحقق من اتصال الإنترنت ثم المحاولة مجدداً.",
+                fontSize = 13.sp,
+                color = OrvoColors.SecondaryText,
+                textAlign = TextAlign.Center
+            )
+            Button(onClick = onRetry) {
+                Text("إعادة المحاولة")
             }
         }
     }
@@ -304,7 +446,6 @@ private suspend fun refresh(
     repository: ServerRepository,
     settings: AppSettings,
     servers: MutableList<Server>,
-    status: (List<ProviderStatus>) -> Unit,
     updated: (Long) -> Unit,
     loading: (Boolean) -> Unit
 ) {
@@ -313,7 +454,6 @@ private suspend fun refresh(
         val result = repository.refresh(settings)
         servers.clear()
         servers.addAll(result.servers)
-        status(result.statuses)
         updated(result.updatedAt)
     } finally {
         loading(false)
@@ -324,13 +464,13 @@ private suspend fun refresh(
 private fun HomeScreen(
     state: ConnectionState,
     server: Server?,
+    autoBest: Boolean,
     error: String?,
     onDismissError: () -> Unit,
     onRefresh: () -> Unit,
     refreshing: Boolean,
     onSettings: () -> Unit,
     onChooseServer: () -> Unit,
-    onTryAnother: () -> Unit,
     onPower: () -> Unit
 ) {
     val context = LocalContext.current
@@ -358,8 +498,14 @@ private fun HomeScreen(
             sessionBaseTx = lastTx
             rxTotal = 0
             txTotal = 0
+            rxRate = 0
+            txRate = 0
         } else if (state == ConnectionState.DISCONNECTED) {
             connectedAt = 0
+            rxRate = 0
+            txRate = 0
+            rxTotal = 0
+            txTotal = 0
         }
     }
     LaunchedEffect(state) {
@@ -384,22 +530,31 @@ private fun HomeScreen(
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 12.dp),
+            modifier = Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(Modifier.weight(1f)) {
                 Text("أوريفو VPN", fontSize = 23.sp, fontWeight = FontWeight.Bold, color = OrvoColors.Text)
                 Text("اتصال آمن وبسيط", fontSize = 12.sp, color = OrvoColors.SecondaryText)
             }
-            IconButton(onClick = onRefresh, enabled = !refreshing) {
-                if (refreshing) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                else Icon(Icons.Default.Refresh, "تحديث السيرفرات", tint = OrvoColors.SecondaryText)
+            Box(Modifier.size(42.dp), contentAlignment = Alignment.Center) {
+                if (refreshing) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                        color = OrvoColors.Glow
+                    )
+                } else {
+                    IconButton(onClick = onRefresh) {
+                        Icon(Icons.Default.Refresh, "تحديث السيرفرات", tint = OrvoColors.SecondaryText)
+                    }
+                }
             }
             IconButton(onClick = onSettings) {
                 Icon(Icons.Default.Settings, "الإعدادات", tint = OrvoColors.SecondaryText)
             }
         }
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(10.dp))
         PowerButton(state = state, onClick = onPower)
         Spacer(Modifier.height(14.dp))
         Text(
@@ -409,7 +564,7 @@ private fun HomeScreen(
             fontWeight = FontWeight.SemiBold
         )
         Spacer(Modifier.height(18.dp))
-        ServerPill(server, onChooseServer)
+        LocationPill(server = server, autoBest = autoBest, onClick = onChooseServer)
         Spacer(Modifier.height(14.dp))
         Card(
             colors = CardDefaults.cardColors(containerColor = OrvoColors.Surface),
@@ -418,20 +573,28 @@ private fun HomeScreen(
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(Modifier.padding(16.dp)) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("تفاصيل الاتصال", color = OrvoColors.Text, fontWeight = FontWeight.SemiBold)
-                    Text(if (state == ConnectionState.CONNECTED) {
-                        formatDuration((now - connectedAt).coerceAtLeast(0) / 1_000)
-                    } else "00:00:00", color = OrvoColors.Glow, fontWeight = FontWeight.Medium)
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("حالة الاتصال", color = OrvoColors.Text, fontWeight = FontWeight.SemiBold)
+                    LtrText(
+                        text = if (state == ConnectionState.CONNECTED) {
+                            formatDuration((now - connectedAt).coerceAtLeast(0) / 1_000)
+                        } else {
+                            "00:00:00"
+                        },
+                        color = OrvoColors.Glow,
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 14.sp
+                    )
                 }
                 Spacer(Modifier.height(12.dp))
                 HorizontalDivider(color = OrvoColors.Border)
                 Spacer(Modifier.height(10.dp))
-                MetricRow("التنزيل", "${formatRate(rxRate)}/s  ·  ${formatBytes(rxTotal)}")
-                MetricRow("الرفع", "${formatRate(txRate)}/s  ·  ${formatBytes(txTotal)}")
-                MetricRow("السيرفر", server?.host ?: "—")
-                MetricRow("المصدر", server?.sourceLabel ?: "—")
-                MetricRow("البروتوكول", server?.protocol ?: "—")
+                MetricRow("التنزيل", "${formatRate(rxRate)}  •  ${formatBytes(rxTotal)}")
+                MetricRow("الرفع", "${formatRate(txRate)}  •  ${formatBytes(txTotal)}")
             }
         }
         if (!error.isNullOrBlank()) {
@@ -441,15 +604,17 @@ private fun HomeScreen(
                 border = BorderStroke(1.dp, OrvoColors.Error),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(Modifier.padding(12.dp)) {
-                    Text(error, color = OrvoColors.Text)
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        TextButton(onClick = onTryAnother) { Text("تجربة سيرفر آخر", color = OrvoColors.Glow) }
-                        TextButton(onClick = onDismissError) { Text("إغلاق", color = OrvoColors.SecondaryText) }
-                    }
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(error, color = OrvoColors.Text, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                    TextButton(onClick = onDismissError) { Text("حسناً", color = OrvoColors.Glow) }
                 }
             }
         }
+        Spacer(Modifier.height(16.dp))
     }
 }
 
@@ -482,7 +647,12 @@ private fun PowerButton(state: ConnectionState, onClick: () -> Unit) {
 }
 
 @Composable
-private fun ServerPill(server: Server?, onClick: () -> Unit) {
+private fun LocationPill(server: Server?, autoBest: Boolean, onClick: () -> Unit) {
+    val title = when {
+        server != null -> countryNameArabic(server.countryCode, server.country)
+        autoBest -> "الأفضل تلقائياً"
+        else -> "اختر الدولة"
+    }
     Card(
         modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
         colors = CardDefaults.cardColors(containerColor = OrvoColors.Surface),
@@ -490,18 +660,14 @@ private fun ServerPill(server: Server?, onClick: () -> Unit) {
         shape = RoundedCornerShape(16.dp)
     ) {
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(server?.let { flagFor(it.countryCode) } ?: "🌐", fontSize = 24.sp)
-            Spacer(Modifier.width(10.dp))
+            Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text(server?.let { countryNameArabic(it.countryCode, it.country) } ?: "اختر سيرفراً", fontWeight = FontWeight.SemiBold)
-                Text(server?.host ?: "اضغط لاختيار السيرفر", fontSize = 12.sp, color = OrvoColors.SecondaryText)
-            }
-            Column(horizontalAlignment = Alignment.End) {
-                Text("${server?.protocol ?: "AUTO"} · ${server?.sourceLabel ?: ""}", color = OrvoColors.Glow, fontSize = 11.sp)
-                if (server != null) Text("${server.pingMs} ms", color = OrvoColors.SecondaryText, fontSize = 11.sp)
+                Text(title, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = OrvoColors.Text)
+                Text("اضغط لتغيير الموقع", fontSize = 12.sp, color = OrvoColors.SecondaryText)
             }
             Icon(Icons.Default.ExpandMore, null, tint = OrvoColors.SecondaryText)
         }
@@ -511,48 +677,75 @@ private fun ServerPill(server: Server?, onClick: () -> Unit) {
 @Composable
 private fun MetricRow(label: String, value: String) {
     Row(
-        Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        Modifier.fillMaxWidth().padding(vertical = 5.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(label, color = OrvoColors.SecondaryText, fontSize = 12.sp)
-        Text(value.asEnglishDigits(), color = OrvoColors.Text, fontSize = 12.sp, maxLines = 1)
+        Text(label, color = OrvoColors.SecondaryText, fontSize = 13.sp)
+        LtrText(value.asEnglishDigits(), color = OrvoColors.Text, fontSize = 13.sp)
     }
 }
 
 @Composable
-private fun ServersScreen(
+private fun LtrText(
+    text: String,
+    color: Color = OrvoColors.Text,
+    fontSize: androidx.compose.ui.unit.TextUnit = 13.sp,
+    fontWeight: FontWeight? = null,
+    modifier: Modifier = Modifier
+) {
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+        Text(
+            text = text.asEnglishDigits(),
+            color = color,
+            fontSize = fontSize,
+            fontWeight = fontWeight,
+            maxLines = 1,
+            modifier = modifier
+        )
+    }
+}
+
+@Composable
+private fun CountriesScreen(
     servers: List<Server>,
     settings: AppSettings,
     selected: Server?,
-    statuses: List<ProviderStatus>,
-    refreshedAt: Long,
     refreshing: Boolean,
     onRefresh: () -> Unit,
-    onSelect: (Server) -> Unit
+    onSelectCountry: (Server) -> Unit
 ) {
     var query by remember { mutableStateOf("") }
-    var protocolFilter by remember { mutableStateOf("الكل") }
-    var sourceFilter by remember { mutableStateOf("الكل") }
-    var expanded by remember { mutableStateOf(setOf<String>()) }
-    val filtered = servers.filter { server ->
-        (query.isBlank() || server.name.contains(query, true) || server.country.contains(query, true) ||
-            server.host.contains(query, true) || countryNameArabic(server.countryCode, server.country).contains(query, true)) &&
-            (protocolFilter == "الكل" || server.protocol == protocolFilter) &&
-            (sourceFilter == "الكل" || server.sourceLabel == sourceFilter)
-    }
     val best = servers.maxByOrNull { it.autoRankScore(settings.preferredProtocol) }
-    val groups = filtered.groupBy { it.countryCode.ifBlank { it.country } }
+    val groups = servers
+        .groupBy { it.countryCode.ifBlank { it.country } }
+        .mapValues { (_, list) -> list.maxByOrNull { it.autoRankScore(settings.preferredProtocol) }!! }
+        .values
+        .filter { server ->
+            query.isBlank() ||
+                countryNameArabic(server.countryCode, server.country).contains(query, ignoreCase = true) ||
+                server.country.contains(query, ignoreCase = true)
+        }
+        .sortedBy { countryNameArabic(it.countryCode, it.country) }
+
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("الدول والسيرفرات", fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                Text("${servers.size} سيرفر · ${if (refreshedAt == 0L) "التخزين المحلي" else "آخر تحديث ${java.text.SimpleDateFormat("HH:mm", Locale.US).format(refreshedAt)}"}".asEnglishDigits(),
-                    color = OrvoColors.SecondaryText, fontSize = 12.sp)
-            }
-            IconButton(onClick = onRefresh, enabled = !refreshing) {
-                if (refreshing) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                else Icon(Icons.Default.Refresh, "تحديث")
+        Row(
+            Modifier.fillMaxWidth().padding(top = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("الدول", fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            Box(Modifier.size(42.dp), contentAlignment = Alignment.Center) {
+                if (refreshing) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                        color = OrvoColors.Glow
+                    )
+                } else {
+                    IconButton(onClick = onRefresh) {
+                        Icon(Icons.Default.Refresh, "تحديث")
+                    }
+                }
             }
         }
         OutlinedTextField(
@@ -561,22 +754,11 @@ private fun ServersScreen(
             modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
             singleLine = true,
             leadingIcon = { Icon(Icons.Default.Search, null) },
-            placeholder = { Text("ابحث عن دولة أو عنوان") },
+            placeholder = { Text("ابحث عن دولة") },
             shape = RoundedCornerShape(14.dp)
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("الكل", "UDP", "TCP").forEach { item ->
-                FilterChip(selected = protocolFilter == item, onClick = { protocolFilter = item }, label = { Text(item) })
-            }
-        }
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            val sources = listOf("الكل") + servers.map(Server::sourceLabel).distinct()
-            sources.forEach { source ->
-                FilterChip(selected = sourceFilter == source, onClick = { sourceFilter = source }, label = { Text(source) })
-            }
-        }
         LazyColumn(
-            modifier = Modifier.weight(1f).padding(top = 8.dp).pointerInput(onRefresh) {
+            modifier = Modifier.weight(1f).padding(top = 4.dp).pointerInput(onRefresh) {
                 var pullDistance = 0f
                 detectVerticalDragGestures(
                     onVerticalDrag = { _, dragAmount -> pullDistance += dragAmount },
@@ -589,85 +771,69 @@ private fun ServersScreen(
             },
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            if (best != null) {
+            if (best != null && query.isBlank()) {
                 item {
                     Card(
-                        modifier = Modifier.fillMaxWidth().clickable { onSelect(best) },
+                        modifier = Modifier.fillMaxWidth().clickable { onSelectCountry(best) },
                         colors = CardDefaults.cardColors(containerColor = OrvoColors.Modal),
                         border = BorderStroke(1.dp, OrvoColors.Glow),
                         shape = RoundedCornerShape(16.dp)
                     ) {
                         Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text("✦", color = OrvoColors.Glow, fontSize = 20.sp)
-                            Spacer(Modifier.width(10.dp))
+                            Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
-                                Text("الأفضل تلقائياً", fontWeight = FontWeight.Bold)
-                                Text("${countryNameArabic(best.countryCode, best.country)} · ${best.host}", color = OrvoColors.SecondaryText, fontSize = 12.sp)
+                                Text("الأفضل تلقائياً", fontWeight = FontWeight.Bold, color = OrvoColors.Text)
+                                Text(
+                                    countryNameArabic(best.countryCode, best.country),
+                                    color = OrvoColors.SecondaryText,
+                                    fontSize = 12.sp
+                                )
                             }
-                            Text("${best.speedMbps.toInt()} Mbps · ${best.pingMs} ms".asEnglishDigits(), color = OrvoColors.Glow, fontSize = 11.sp)
+                            if (selected?.id == best.id) {
+                                Icon(Icons.Default.Check, null, tint = OrvoColors.Connected)
+                            }
                         }
                     }
                 }
             }
-            if (statuses.isNotEmpty()) {
-                item {
-                    Text(statuses.joinToString("   ") { source ->
-                        if (source.error == null) "${source.label}: ${source.count}" else "${source.label}: غير متاح"
-                    }.asEnglishDigits(), color = OrvoColors.SecondaryText, fontSize = 11.sp, modifier = Modifier.padding(vertical = 2.dp))
-                }
-            }
-            groups.forEach { (countryKey, countryServers) ->
-                val name = countryNameArabic(countryServers.first().countryCode, countryServers.first().country)
-                item(key = "country-$countryKey") {
-                    Card(
-                        colors = CardDefaults.cardColors(containerColor = OrvoColors.Surface),
-                        border = BorderStroke(1.dp, OrvoColors.Border),
-                        shape = RoundedCornerShape(14.dp)
+            items(groups, key = { it.countryCode.ifBlank { it.country } }) { countryBest ->
+                val isSelected = selected?.countryCode?.equals(countryBest.countryCode, ignoreCase = true) == true
+                Card(
+                    modifier = Modifier.fillMaxWidth().clickable { onSelectCountry(countryBest) },
+                    colors = CardDefaults.cardColors(containerColor = OrvoColors.Surface),
+                    border = BorderStroke(1.dp, if (isSelected) OrvoColors.Glow else OrvoColors.Border),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column {
-                            Row(
-                                Modifier.fillMaxWidth().clickable {
-                                    expanded = if (countryKey in expanded) expanded - countryKey else expanded + countryKey
-                                }.padding(14.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(flagFor(countryServers.first().countryCode), fontSize = 22.sp)
-                                Spacer(Modifier.width(10.dp))
-                                Text(name, Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
-                                Text("${countryServers.size}".asEnglishDigits(), color = OrvoColors.SecondaryText)
-                                Icon(Icons.Default.ExpandMore, null, tint = OrvoColors.SecondaryText)
-                            }
-                            if (countryKey in expanded) {
-                                countryServers.forEachIndexed { index, item ->
-                                    HorizontalDivider(color = OrvoColors.Border)
-                                    ServerRow(item, selected?.id == item.id) { onSelect(item) }
-                                }
-                            }
+                        Text(flagFor(countryBest.countryCode), fontSize = 24.sp)
+                        Spacer(Modifier.width(12.dp))
+                        Text(
+                            countryNameArabic(countryBest.countryCode, countryBest.country),
+                            modifier = Modifier.weight(1f),
+                            fontWeight = FontWeight.SemiBold,
+                            color = OrvoColors.Text
+                        )
+                        if (isSelected) {
+                            Icon(Icons.Default.Check, null, tint = OrvoColors.Connected)
                         }
                     }
                 }
             }
-            if (filtered.isEmpty()) item { Text("لا توجد سيرفرات مطابقة", color = OrvoColors.SecondaryText, modifier = Modifier.padding(20.dp)) }
+            if (groups.isEmpty()) {
+                item {
+                    Text(
+                        "لا توجد دول مطابقة",
+                        color = OrvoColors.SecondaryText,
+                        modifier = Modifier.padding(20.dp)
+                    )
+                }
+            }
+            item { Spacer(Modifier.height(12.dp)) }
         }
-    }
-}
-
-@Composable
-private fun ServerRow(server: Server, active: Boolean, onClick: () -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 11.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text(server.host, color = OrvoColors.Text, fontSize = 13.sp)
-            Text("${server.sourceLabel} · ${server.protocol} · ${server.sessions} جلسات".asEnglishDigits(),
-                color = OrvoColors.SecondaryText, fontSize = 10.sp)
-        }
-        Column(horizontalAlignment = Alignment.End) {
-            Text("${server.speedMbps.toInt()} Mbps", color = OrvoColors.Glow, fontSize = 11.sp)
-            Text("${server.pingMs} ms · ${(server.uptimeHours / 24).toInt()} يوم", color = OrvoColors.SecondaryText, fontSize = 10.sp)
-        }
-        if (active) Icon(Icons.Default.Check, null, tint = OrvoColors.Connected, modifier = Modifier.padding(start = 8.dp))
     }
 }
 
@@ -676,6 +842,7 @@ private fun SettingsScreen(
     settings: AppSettings,
     store: AppStore,
     repository: ServerRepository,
+    lastUpdatedAt: Long,
     onImport: () -> Unit,
     onError: (String) -> Unit,
     onRefresh: () -> Unit,
@@ -690,113 +857,32 @@ private fun SettingsScreen(
     var resultMessage by remember { mutableStateOf<String?>(null) }
     var testing by remember { mutableStateOf(false) }
     var clearConfirm by remember { mutableStateOf(false) }
+    var advancedExpanded by remember { mutableStateOf(false) }
 
     fun save(next: AppSettings) { scope.launch { store.saveSettings(next) } }
 
     LazyColumn(
         Modifier.fillMaxSize().padding(horizontal = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            Text("الإعدادات", fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 8.dp))
-        }
-        item {
-            SettingsCard("مصادر السيرفرات") {
-                SettingSwitch("VPN Gate", settings.useVpnGate) { save(settings.copy(useVpnGate = it)) }
-                SettingSwitch("خلاصة JSON عن بُعد", settings.useRemoteFeed) { save(settings.copy(useRemoteFeed = it)) }
-            }
-        }
-        item {
-            SettingsCard("روابط VPN Gate الاحتياطية") {
-                OutlinedTextField(
-                    mirrorsText,
-                    { mirrorsText = it; save(settings.copy(mirrorUrls = it.lines().map(String::trim).filter(String::isNotBlank))) },
-                    modifier = Modifier.fillMaxWidth(),
-                    minLines = 2,
-                    label = { Text("رابط واحد في كل سطر") }
-                )
-                TextButton(onClick = { mirrorsText = ""; save(settings.copy(mirrorUrls = emptyList())) }) { Text("إعادة الضبط") }
-            }
-        }
-        item {
-            SettingsCard("خلاصة JSON") {
-                OutlinedTextField(
-                    feedUrl,
-                    { feedUrl = it; save(settings.copy(remoteFeedUrl = it)) },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    label = { Text("رابط الخلاصة") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri)
-                )
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Button(
-                        onClick = {
-                            testing = true
-                            scope.launch {
-                                resultMessage = runCatching { "تم العثور على ${repository.testRemote(feedUrl)} سيرفر" }
-                                    .getOrElse { "فشل الاختبار: ${it.message}" }
-                                testing = false
-                            }
-                        },
-                        enabled = feedUrl.isNotBlank() && !testing
-                    ) { Text(if (testing) "جارٍ الاختبار..." else "اختبار الرابط") }
-                    resultMessage?.let { Text(it, Modifier.padding(start = 8.dp), color = OrvoColors.SecondaryText, fontSize = 11.sp) }
-                }
-                Text("المخطط: [{ id, name, country, countryCode, protocol, host, port, sourceLabel, tier, enabled, username, password, ovpnBase64 أو ovpnUrl }]",
-                    color = OrvoColors.SecondaryText, fontSize = 11.sp)
-            }
-        }
-        item {
-            SettingsCard("بيانات دخول مخصصة") {
-                OutlinedTextField(username, { username = it; save(settings.copy(defaultUsername = it)) },
-                    modifier = Modifier.fillMaxWidth(), label = { Text("اسم المستخدم") }, singleLine = true)
-                OutlinedTextField(password, { password = it; save(settings.copy(defaultPassword = it)) },
-                    modifier = Modifier.fillMaxWidth(), label = { Text("كلمة المرور") },
-                    singleLine = true, visualTransformation = PasswordVisualTransformation())
-            }
-        }
-        item {
-            SettingsCard("الاستيراد اليدوي") {
-                Button(onClick = onImport) { Text("استيراد ملف .ovpn") }
-                settings.localImports.forEach { item ->
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            OutlinedTextField(
-                                item.name,
-                                { name -> save(settings.copy(localImports = settings.localImports.map { if (it.id == item.id) it.copy(name = name) else it })) },
-                                modifier = Modifier.weight(1f),
-                                singleLine = true,
-                                label = { Text("اسم السيرفر") }
-                            )
-                            TextButton(onClick = { save(settings.copy(localImports = settings.localImports.filterNot { it.id == item.id })) }) {
-                                Text("حذف", color = OrvoColors.Error)
-                            }
-                        }
-                        OutlinedTextField(
-                            item.username,
-                            { value -> save(settings.copy(localImports = settings.localImports.map { if (it.id == item.id) it.copy(username = value) else it })) },
-                            modifier = Modifier.fillMaxWidth(),
-                            singleLine = true,
-                            label = { Text("اسم المستخدم (اختياري)") }
-                        )
-                        OutlinedTextField(
-                            item.password,
-                            { value -> save(settings.copy(localImports = settings.localImports.map { if (it.id == item.id) it.copy(password = value) else it })) },
-                            modifier = Modifier.fillMaxWidth(),
-                            singleLine = true,
-                            label = { Text("كلمة المرور (اختيارية)") },
-                            visualTransformation = PasswordVisualTransformation()
-                        )
-                    }
-                }
-            }
+            Text("الإعدادات", fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 10.dp))
         }
         item {
             SettingsCard("الاتصال") {
-                SettingSwitch("الأفضل تلقائياً", settings.autoBest) { save(settings.copy(autoBest = it)) }
-                Text("البروتوكول المفضل", color = OrvoColors.SecondaryText, fontSize = 12.sp)
+                SettingSwitch("الاتصال بالأفضل تلقائياً", settings.autoBest) {
+                    save(settings.copy(autoBest = it))
+                }
+                SettingSwitch("الاتصال التلقائي عند فتح التطبيق", settings.autoConnectOnLaunch) {
+                    save(settings.copy(autoConnectOnLaunch = it))
+                }
+                SettingSwitch("إعادة الاتصال التلقائي عند انقطاع الشبكة", settings.autoReconnect) {
+                    save(settings.copy(autoReconnect = it))
+                }
+                HorizontalDivider(color = OrvoColors.Border)
+                Text("البروتوكول", color = OrvoColors.SecondaryText, fontSize = 12.sp)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(PreferredProtocol.AUTO, PreferredProtocol.UDP, PreferredProtocol.TCP).forEach { protocol ->
+                    PreferredProtocol.entries.forEach { protocol ->
                         val label = when (protocol) {
                             PreferredProtocol.AUTO -> "تلقائي"
                             PreferredProtocol.UDP -> "UDP"
@@ -809,24 +895,171 @@ private fun SettingsScreen(
                         )
                     }
                 }
-                Text("استثناء التطبيقات غير متاح في محرك OpenVPN المرفق حالياً.", color = OrvoColors.SecondaryText, fontSize = 11.sp)
-                OutlinedButton(onClick = {
-                    val intent = android.content.Intent(android.provider.Settings.ACTION_VPN_SETTINGS)
-                    runCatching { context.startActivity(intent) }.onFailure { onError("تعذر فتح إعدادات VPN") }
-                }) { Text("إعدادات VPN في Android") }
             }
         }
         item {
-            SettingsCard("التخزين") {
-                Button(onClick = onRefresh) { Text("تحديث الآن") }
-                OutlinedButton(onClick = { clearConfirm = true }) { Text("مسح ذاكرة التخزين المؤقت") }
+            SettingsCard("الحماية والشبكة") {
+                Text("خادم DNS", color = OrvoColors.SecondaryText, fontSize = 12.sp)
+                Row(
+                    Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    DnsOption.entries.forEach { option ->
+                        FilterChip(
+                            selected = settings.dnsOption == option,
+                            onClick = { save(settings.copy(dnsOption = option)) },
+                            label = { LtrText(option.label, fontSize = 12.sp) }
+                        )
+                    }
+                }
+                SettingSwitch("حماية من تسرب IPv6", settings.ipv6LeakProtection) {
+                    save(settings.copy(ipv6LeakProtection = it))
+                }
+                Text("تحسين الاتصال (MTU)", color = OrvoColors.SecondaryText, fontSize = 12.sp)
+                Row(
+                    Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    MtuOption.entries.forEach { option ->
+                        FilterChip(
+                            selected = settings.mtuOption == option,
+                            onClick = { save(settings.copy(mtuOption = option)) },
+                            label = { Text(option.label.asEnglishDigits()) }
+                        )
+                    }
+                }
+                OutlinedButton(
+                    onClick = {
+                        val intent = android.content.Intent(android.provider.Settings.ACTION_VPN_SETTINGS)
+                        runCatching { context.startActivity(intent) }.onFailure { onError("تعذر فتح إعدادات VPN") }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("الحماية الدائمة (إعدادات VPN في النظام)")
+                }
             }
         }
         item {
-            SettingsCard("حول أوريفو VPN") {
-                Text("أوريفو VPN · 1.0".asEnglishDigits(), color = OrvoColors.Text)
-                Text("تُدار مرحّلات VPN Gate العامة من متطوعين مستقلين من أطراف ثالثة. لا يجمع التطبيق أي بيانات مستخدم.",
-                    color = OrvoColors.SecondaryText, fontSize = 12.sp)
+            SettingsCard("التطبيق") {
+                val updatedLabel = if (lastUpdatedAt > 0L) {
+                    "آخر تحديث: ${SimpleDateFormat("HH:mm", Locale.US).format(lastUpdatedAt)}"
+                } else {
+                    "لم يتم التحديث بعد"
+                }
+                Text(updatedLabel.asEnglishDigits(), color = OrvoColors.SecondaryText, fontSize = 12.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = onRefresh, modifier = Modifier.weight(1f)) {
+                        Text("تحديث السيرفرات الآن")
+                    }
+                    OutlinedButton(onClick = { clearConfirm = true }, modifier = Modifier.weight(1f)) {
+                        Text("مسح الذاكرة المؤقتة")
+                    }
+                }
+                HorizontalDivider(color = OrvoColors.Border)
+                Text("أوريفو VPN • الإصدار 1.0".asEnglishDigits(), color = OrvoColors.Text, fontWeight = FontWeight.Medium)
+                Text(
+                    "تطبيق بسيط وآمن لتصفح الإنترنت بحرية. لا يقوم التطبيق بجمع أو مشاركة بياناتك.",
+                    color = OrvoColors.SecondaryText,
+                    fontSize = 12.sp
+                )
+            }
+        }
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = OrvoColors.Surface),
+                border = BorderStroke(1.dp, OrvoColors.Border),
+                shape = RoundedCornerShape(16.dp)
+            ) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        Modifier.fillMaxWidth().clickable { advancedExpanded = !advancedExpanded },
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("إعدادات متقدمة", Modifier.weight(1f), fontWeight = FontWeight.SemiBold, color = OrvoColors.Text)
+                        Icon(
+                            if (advancedExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                            contentDescription = null,
+                            tint = OrvoColors.SecondaryText
+                        )
+                    }
+                    AnimatedVisibility(visible = advancedExpanded) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            HorizontalDivider(color = OrvoColors.Border)
+                            Text("مصادر السيرفرات", color = OrvoColors.SecondaryText, fontSize = 12.sp)
+                            SettingSwitch("VPN Gate", settings.useVpnGate) { save(settings.copy(useVpnGate = it)) }
+                            SettingSwitch("خلاصة JSON عن بُعد", settings.useRemoteFeed) { save(settings.copy(useRemoteFeed = it)) }
+                            OutlinedTextField(
+                                mirrorsText,
+                                {
+                                    mirrorsText = it
+                                    save(settings.copy(mirrorUrls = it.lines().map(String::trim).filter(String::isNotBlank)))
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                minLines = 2,
+                                label = { Text("روابط VPN Gate الاحتياطية (رابط في كل سطر)") }
+                            )
+                            OutlinedTextField(
+                                feedUrl,
+                                { feedUrl = it; save(settings.copy(remoteFeedUrl = it)) },
+                                modifier = Modifier.fillMaxWidth(),
+                                singleLine = true,
+                                label = { Text("رابط خلاصة JSON") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri)
+                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Button(
+                                    onClick = {
+                                        testing = true
+                                        scope.launch {
+                                            resultMessage = runCatching { "تم العثور على ${repository.testRemote(feedUrl)} سيرفر" }
+                                                .getOrElse { "فشل الاختبار: ${it.message}" }
+                                            testing = false
+                                        }
+                                    },
+                                    enabled = feedUrl.isNotBlank() && !testing
+                                ) { Text(if (testing) "جارٍ الاختبار..." else "اختبار الرابط") }
+                                resultMessage?.let {
+                                    Text(it, Modifier.padding(start = 8.dp), color = OrvoColors.SecondaryText, fontSize = 11.sp)
+                                }
+                            }
+                            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                Text(
+                                    "[{ id, name, country, countryCode, protocol, host, port, sourceLabel, tier, enabled, username, password, ovpnBase64 | ovpnUrl }]",
+                                    color = OrvoColors.SecondaryText,
+                                    fontSize = 11.sp
+                                )
+                            }
+                            HorizontalDivider(color = OrvoColors.Border)
+                            OutlinedTextField(
+                                username,
+                                { username = it; save(settings.copy(defaultUsername = it)) },
+                                modifier = Modifier.fillMaxWidth(),
+                                label = { Text("اسم المستخدم الافتراضي") },
+                                singleLine = true
+                            )
+                            OutlinedTextField(
+                                password,
+                                { password = it; save(settings.copy(defaultPassword = it)) },
+                                modifier = Modifier.fillMaxWidth(),
+                                label = { Text("كلمة المرور الافتراضية") },
+                                singleLine = true,
+                                visualTransformation = PasswordVisualTransformation()
+                            )
+                            Button(onClick = onImport) { Text("استيراد ملف .ovpn") }
+                            settings.localImports.forEach { item ->
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(item.name, Modifier.weight(1f), color = OrvoColors.Text, fontSize = 13.sp)
+                                    TextButton(onClick = {
+                                        save(settings.copy(localImports = settings.localImports.filterNot { it.id == item.id }))
+                                    }) {
+                                        Text("حذف", color = OrvoColors.Error)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
         item { Spacer(Modifier.height(12.dp)) }
@@ -834,7 +1067,7 @@ private fun SettingsScreen(
     if (clearConfirm) {
         AlertDialog(
             onDismissRequest = { clearConfirm = false },
-            title = { Text("مسح التخزين المؤقت؟") },
+            title = { Text("مسح الذاكرة المؤقتة؟") },
             text = { Text("سيتم حذف قائمة السيرفرات المحفوظة محلياً.") },
             confirmButton = {
                 TextButton(onClick = { onClearCache(); clearConfirm = false }) { Text("مسح") }
@@ -852,7 +1085,7 @@ private fun SettingsCard(title: String, content: @Composable () -> Unit) {
         border = BorderStroke(1.dp, OrvoColors.Border),
         shape = RoundedCornerShape(16.dp)
     ) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(title, fontWeight = FontWeight.SemiBold, color = OrvoColors.Text)
             content()
         }
@@ -862,7 +1095,7 @@ private fun SettingsCard(title: String, content: @Composable () -> Unit) {
 @Composable
 private fun SettingSwitch(title: String, checked: Boolean, onChecked: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(title, Modifier.weight(1f), color = OrvoColors.Text)
+        Text(title, Modifier.weight(1f), color = OrvoColors.Text, fontSize = 14.sp)
         Switch(checked, onCheckedChange = onChecked)
     }
 }
@@ -893,7 +1126,8 @@ private fun formatBytes(bytes: Long): String = when {
     else -> "$bytes B"
 }
 
-private fun formatRate(bytesPerSecond: Long): String = String.format(Locale.US, "%.2f Mbps", bytesPerSecond * 8 / 1_000_000.0)
+private fun formatRate(bytesPerSecond: Long): String =
+    String.format(Locale.US, "%.2f Mbps", bytesPerSecond * 8 / 1_000_000.0)
 
 private fun flagFor(code: String): String {
     if (code.length != 2 || code.any { it !in 'A'..'Z' && it !in 'a'..'z' }) return "🌐"

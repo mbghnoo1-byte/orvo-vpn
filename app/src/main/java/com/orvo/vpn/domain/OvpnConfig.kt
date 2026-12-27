@@ -42,17 +42,50 @@ object OvpnConfig {
         val cipher = lines.firstOrNull { it.startsWith("cipher ", ignoreCase = true) }
             ?.substringAfter(' ')?.trim()
         if (lines.none { it.startsWith("data-ciphers ", ignoreCase = true) }) {
-            lines += "data-ciphers AES-256-GCM:AES-128-GCM:CHACHA20-POLY1305${if (cipher?.contains("CBC", true) == true) ":$cipher" else ""}"
+            val extraCipher = if (cipher != null && !cipher.equals("AES-128-CBC", true)) ":$cipher" else ""
+            lines += "data-ciphers AES-256-GCM:AES-128-GCM:CHACHA20-POLY1305:AES-128-CBC$extraCipher"
         }
-        if (cipher?.contains("CBC", ignoreCase = true) == true &&
-            lines.none { it.startsWith("data-ciphers-fallback ", ignoreCase = true) }
-        ) {
-            lines += "data-ciphers-fallback $cipher"
+        if (lines.none { it.startsWith("data-ciphers-fallback ", ignoreCase = true) }) {
+            lines += "data-ciphers-fallback ${cipher ?: "AES-128-CBC"}"
         }
         if (lines.none { it.startsWith("auth ", ignoreCase = true) }) lines += "auth SHA1"
         lines.removeAll { it.startsWith("<auth-user-pass", ignoreCase = true) || it.startsWith("</auth-user-pass", ignoreCase = true) }
         lines += listOf("<auth-user-pass>", username, password, "</auth-user-pass>")
         return ParsedConfig(lines.joinToString("\n") + "\n", host, port, protocol)
+    }
+
+    fun applyNetworkOptions(
+        config: String,
+        dns: DnsOption,
+        ipv6LeakProtection: Boolean,
+        mtu: Int
+    ): String {
+        val lines = config.lineSequence()
+            .map(String::trim)
+            .filter { line ->
+                line.isNotEmpty() &&
+                    !line.startsWith("block-outside-dns", ignoreCase = true) &&
+                    !line.startsWith("tun-mtu ", ignoreCase = true) &&
+                    !line.startsWith("mssfix ", ignoreCase = true) &&
+                    !line.startsWith("block-ipv6", ignoreCase = true) &&
+                    (dns == DnsOption.AUTO || !line.startsWith("dhcp-option DNS", ignoreCase = true))
+            }
+            .toMutableList()
+
+        if (lines.none { it.startsWith("redirect-gateway", ignoreCase = true) }) {
+            lines += "redirect-gateway def1"
+        }
+        if (dns != DnsOption.AUTO || lines.none { it.startsWith("dhcp-option DNS", ignoreCase = true) }) {
+            lines += "dhcp-option DNS ${dns.primary}"
+            lines += "dhcp-option DNS ${dns.secondary}"
+        }
+        val safeMtu = mtu.coerceIn(1200, 1500)
+        lines += "tun-mtu $safeMtu"
+        lines += "mssfix ${(safeMtu - 40).coerceAtLeast(1100)}"
+        if (ipv6LeakProtection) {
+            lines += "block-ipv6"
+        }
+        return lines.joinToString("\n") + "\n"
     }
 
     fun withEndpoint(config: String, host: String, port: Int, protocol: String): String {
