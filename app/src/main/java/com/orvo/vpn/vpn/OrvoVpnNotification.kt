@@ -59,6 +59,7 @@ class OrvoVpnNotification(
 
     override fun stop() {
         DiagLogger.log(service, "svc", "Notification.stop() in :openvpn")
+        captureLogcatSnapshot()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             service.stopForeground(Service.STOP_FOREGROUND_REMOVE)
         } else {
@@ -66,6 +67,39 @@ class OrvoVpnNotification(
             service.stopForeground(true)
         }
         notificationManager.cancel(NOTIFICATION_ID)
+    }
+
+    private fun captureLogcatSnapshot() {
+        val appContext = service.applicationContext
+        Thread {
+            var process: Process? = null
+            try {
+                process = ProcessBuilder(
+                    "logcat", "-d", "-v", "time", "-t", "80", "--pid=${android.os.Process.myPid()}"
+                ).redirectErrorStream(true).start()
+                val finished = process.waitFor(2, java.util.concurrent.TimeUnit.SECONDS)
+                val lines = process.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
+                    reader.lineSequence().take(80).toList()
+                }
+                lines.filter {
+                    it.contains("OpenVPN", ignoreCase = true) ||
+                        it.contains("ovpn", ignoreCase = true) ||
+                        it.contains("VpnService", ignoreCase = true) ||
+                        it.contains("Error", ignoreCase = true)
+                }.takeLast(25).forEach { line ->
+                    DiagLogger.log(appContext, "svc", "ovpn -> $line")
+                }
+                if (!finished) {
+                    DiagLogger.log(appContext, "svc", "logcat snapshot timed out")
+                }
+            } catch (c: kotlinx.coroutines.CancellationException) {
+                throw c
+            } catch (e: Exception) {
+                DiagLogger.log(appContext, "svc", "logcat snapshot error: ${e.javaClass.simpleName}")
+            } finally {
+                process?.destroyForcibly()
+            }
+        }.start()
     }
 
     override fun createNotification(description: String): Notification {

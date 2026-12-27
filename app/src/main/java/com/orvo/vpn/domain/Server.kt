@@ -70,7 +70,7 @@ fun Server.autoRankScore(preferredProtocol: PreferredProtocol): Double {
         preferredProtocol.name == protocol -> 6.0
         else -> 0.0
     }
-    val portBoost = if (port == 443) 8.0 else 0.0
+    val portBoost = if (port == 443) 35.0 else 0.0
     return kotlin.math.ln(speedMbps + 1.0) * 18.0 -
         pingMs.coerceAtLeast(0) * 0.025 -
         sessions.coerceAtLeast(0) * 0.18 +
