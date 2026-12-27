@@ -1,0 +1,97 @@
+package com.orvo.vpn.vpn
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.pm.ServiceInfo
+import android.content.Intent
+import android.os.Build
+import com.orvo.vpn.MainActivity
+import com.orvo.vpn.R
+import androidx.core.app.ServiceCompat
+import com.tim.notification.VpnServiceNotification
+
+class OrvoVpnNotification(
+    private val service: Service,
+    private val notificationManager: NotificationManager
+) : VpnServiceNotification {
+    private var startedAt = System.currentTimeMillis()
+
+    override fun withTimer(): Boolean = false
+
+    override fun start() {
+        startedAt = System.currentTimeMillis()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            notificationManager.createNotificationChannel(
+                NotificationChannel(CHANNEL_ID, "أوريفو VPN", NotificationManager.IMPORTANCE_LOW).apply {
+                    setSound(null, null)
+                }
+            )
+        }
+        ServiceCompat.startForeground(
+            service,
+            NOTIFICATION_ID,
+            createNotification(""),
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+        )
+    }
+
+    override fun stop() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            service.stopForeground(Service.STOP_FOREGROUND_REMOVE)
+        } else {
+            @Suppress("DEPRECATION")
+            service.stopForeground(true)
+        }
+        notificationManager.cancel(NOTIFICATION_ID)
+    }
+
+    override fun createNotification(description: String): Notification {
+        val prefs = service.getSharedPreferences(
+            OpenVpnController.NOTIFICATION_PREFS,
+            android.content.Context.MODE_MULTI_PROCESS
+        )
+        val state = prefs.getString("status", "connecting")
+        val text = when (state) {
+            "connected" -> "متصل"
+            "disconnected" -> "جاري الإيقاف..."
+            else -> "جاري الاتصال..."
+        }
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(service, CHANNEL_ID)
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(service)
+        }
+        val activityIntent = Intent(service, MainActivity::class.java)
+        val content = PendingIntent.getActivity(
+            service, 0, activityIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val disconnectIntent = PendingIntent.getBroadcast(
+            service, 1, Intent(service, DisconnectReceiver::class.java).setAction(DisconnectReceiver.ACTION),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        return builder
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentTitle("أوريفو VPN")
+            .setContentText(text)
+            .setContentIntent(content)
+            .setWhen(if (state == "connected") prefs.getLong("connected_at", startedAt) else startedAt)
+            .setUsesChronometer(state == "connected")
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "قطع الاتصال", disconnectIntent)
+            .setOngoing(true)
+            .build()
+    }
+
+    override fun updateNotification(notification: Notification) {
+        notificationManager.notify(NOTIFICATION_ID, notification)
+    }
+
+    companion object {
+        private const val CHANNEL_ID = "orvo_vpn_connection"
+        const val NOTIFICATION_ID = 8042
+    }
+}
