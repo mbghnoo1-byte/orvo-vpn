@@ -1,0 +1,80 @@
+name: Android build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android 35
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build debug APK
+        run: ./gradlew assembleDebug
+
+      - name: Name APK
+        run: cp app/build/outputs/apk/debug/app-debug.apk ORVO-VPN.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ORVO-VPN
+          path: ORVO-VPN.apk
+          retention-days: 7
+
+      - name: Publish rolling release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_SHA: ${{ github.sha }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+        run: |
+          if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/latest" >/dev/null 2>&1; then
+            gh api "repos/${GITHUB_REPOSITORY}/git/refs/tags/latest" \
+              --method PATCH --field sha="${GITHUB_SHA}" --field force=true >/dev/null
+          else
+            gh api "repos/${GITHUB_REPOSITORY}/git/refs" \
+              --field ref=refs/tags/latest --field sha="${GITHUB_SHA}" >/dev/null
+          fi
+
+          if gh release view latest >/dev/null 2>&1; then
+            gh release edit latest --title "ORVO-VPN latest" \
+              --notes "Rolling debug APK built from ${GITHUB_SHA}." \
+              --draft=false --prerelease=false --latest=true
+          else
+            gh release create latest --title "ORVO-VPN latest" \
+              --notes "Rolling debug APK built from ${GITHUB_SHA}." \
+              --target "${GITHUB_SHA}" --draft=false --latest
+          fi
+          gh release upload latest ORVO-VPN.apk --clobber
+
+          DOWNLOAD_URL="https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/ORVO-VPN.apk"
+          RELEASE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/tag/latest"
+          RUN_URL="https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          {
+            echo "## ORVO-VPN build"
+            echo "- APK: ${DOWNLOAD_URL}"
+            echo "- Release: ${RELEASE_URL}"
+            echo "- Workflow run: ${RUN_URL}"
+          } >> "${GITHUB_STEP_SUMMARY}"
