@@ -65,7 +65,7 @@ data class AppSettings(
 
 fun Server.autoRankScore(preferredProtocol: PreferredProtocol): Double {
     val protocolBoost = when {
-        preferredProtocol == PreferredProtocol.AUTO -> if (protocol == "UDP") 4.0 else 0.0
+        preferredProtocol == PreferredProtocol.AUTO -> if (protocol == "TCP") 6.0 else 0.0
         preferredProtocol.name == protocol -> 6.0
         else -> 0.0
     }
@@ -75,6 +75,10 @@ fun Server.autoRankScore(preferredProtocol: PreferredProtocol): Double {
         uptimeHours.coerceAtMost(24.0 * 30) * 0.025 +
         protocolBoost + (score.coerceAtLeast(0) / 1_000_000.0).coerceAtMost(2.0)
 }
+
+fun String.sanitizeDisplayText(): String = filterNot { ch ->
+    ch.isISOControl() || ch in '\u202A'..'\u202E' || ch in '\u2066'..'\u2069'
+}.trim()
 
 fun String.asEnglishDigits(): String = map { char ->
     if (char in '٠'..'٩') '0' + (char - '٠')

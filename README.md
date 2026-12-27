@@ -1,4 +1,4 @@
-# ORVO-VPN | أوريفو VPN
+# ORVO VPN
 
 Android VPN application using Kotlin, Jetpack Compose, Material 3, and an actual OpenVPN 3 Android `VpnService`. The application ID is `com.orvo.vpn`.
 

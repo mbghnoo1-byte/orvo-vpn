@@ -157,6 +157,7 @@ private fun OrvoApp() {
     var autoConnectTriggered by remember { mutableStateOf(false) }
     val controller = remember { OpenVpnController(context) }
     val connectionState by controller.state.collectAsState()
+    val diagnosticLogs by controller.diagnosticLogs.collectAsState()
     val scope = rememberCoroutineScope()
 
     DisposableEffect(lifecycleOwner) {
@@ -203,9 +204,10 @@ private fun OrvoApp() {
             candidates = withCredentials,
             allowedApplications = settings.disallowedApplications.toSet(),
             autoFailover = settings.autoBest || settings.autoReconnect,
+            autoReconnect = settings.autoReconnect,
             dnsOption = settings.dnsOption,
             ipv6LeakProtection = settings.ipv6LeakProtection,
-            mtu = settings.mtuOption.mtu,
+            mtuOption = settings.mtuOption,
             onPermissionRequired = { vpnPermissionLauncher.launch(it) },
             onError = { errorMessage = it }
         )
@@ -340,6 +342,8 @@ private fun OrvoApp() {
                                 store = store,
                                 repository = repository,
                                 lastUpdatedAt = if (refreshedAt > 0L) refreshedAt else storedUpdatedAt,
+                                diagnosticLogs = diagnosticLogs,
+                                onClearLogs = { controller.clearLogs() },
                                 onImport = {
                                     launcher.launch(
                                         arrayOf("application/x-openvpn-profile", "application/octet-stream", "text/plain")
@@ -401,7 +405,7 @@ private fun InitialSplashScreen() {
                     modifier = Modifier.size(48.dp)
                 )
             }
-            Text("أوريفو VPN", fontSize = 26.sp, fontWeight = FontWeight.Bold, color = OrvoColors.Text)
+            LtrText("ORVO VPN", fontSize = 26.sp, fontWeight = FontWeight.Bold, color = OrvoColors.Text)
             CircularProgressIndicator(
                 modifier = Modifier.size(28.dp),
                 strokeWidth = 2.5.dp,
@@ -534,7 +538,7 @@ private fun HomeScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(Modifier.weight(1f)) {
-                Text("أوريفو VPN", fontSize = 23.sp, fontWeight = FontWeight.Bold, color = OrvoColors.Text)
+                LtrText("ORVO VPN", fontSize = 23.sp, fontWeight = FontWeight.Bold, color = OrvoColors.Text)
                 Text("اتصال آمن وبسيط", fontSize = 12.sp, color = OrvoColors.SecondaryText)
             }
             Box(Modifier.size(42.dp), contentAlignment = Alignment.Center) {
@@ -843,6 +847,8 @@ private fun SettingsScreen(
     store: AppStore,
     repository: ServerRepository,
     lastUpdatedAt: Long,
+    diagnosticLogs: List<String>,
+    onClearLogs: () -> Unit,
     onImport: () -> Unit,
     onError: (String) -> Unit,
     onRefresh: () -> Unit,
@@ -956,7 +962,7 @@ private fun SettingsScreen(
                     }
                 }
                 HorizontalDivider(color = OrvoColors.Border)
-                Text("أوريفو VPN • الإصدار 1.0".asEnglishDigits(), color = OrvoColors.Text, fontWeight = FontWeight.Medium)
+                Text("\u200EORVO VPN • الإصدار 1.0".asEnglishDigits(), color = OrvoColors.Text, fontWeight = FontWeight.Medium)
                 Text(
                     "تطبيق بسيط وآمن لتصفح الإنترنت بحرية. لا يقوم التطبيق بجمع أو مشاركة بياناتك.",
                     color = OrvoColors.SecondaryText,
@@ -1056,6 +1062,30 @@ private fun SettingsScreen(
                                         Text("حذف", color = OrvoColors.Error)
                                     }
                                 }
+                            }
+                            HorizontalDivider(color = OrvoColors.Border)
+                            Text("سجل التشخيص", color = OrvoColors.SecondaryText, fontSize = 12.sp)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(
+                                    onClick = {
+                                        val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                                        clipboard.setPrimaryClip(android.content.ClipData.newPlainText("ORVO VPN Logs", diagnosticLogs.joinToString("\n")))
+                                    },
+                                    enabled = diagnosticLogs.isNotEmpty(),
+                                    modifier = Modifier.weight(1f)
+                                ) { Text("نسخ السجل") }
+                                OutlinedButton(
+                                    onClick = onClearLogs,
+                                    enabled = diagnosticLogs.isNotEmpty(),
+                                    modifier = Modifier.weight(1f)
+                                ) { Text("مسح السجل") }
+                            }
+                            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                Text(
+                                    text = if (diagnosticLogs.isEmpty()) "No diagnostic events yet." else diagnosticLogs.joinToString("\n"),
+                                    color = OrvoColors.SecondaryText,
+                                    fontSize = 11.sp
+                                )
                             }
                         }
                     }

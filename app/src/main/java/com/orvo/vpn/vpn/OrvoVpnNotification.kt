@@ -25,7 +25,7 @@ class OrvoVpnNotification(
         startedAt = System.currentTimeMillis()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             notificationManager.createNotificationChannel(
-                NotificationChannel(CHANNEL_ID, "أوريفو VPN", NotificationManager.IMPORTANCE_LOW).apply {
+                NotificationChannel(CHANNEL_ID, "ORVO VPN", NotificationManager.IMPORTANCE_LOW).apply {
                     setSound(null, null)
                 }
             )
@@ -76,7 +76,7 @@ class OrvoVpnNotification(
         )
         return builder
             .setSmallIcon(R.drawable.ic_launcher_foreground)
-            .setContentTitle("أوريفو VPN")
+            .setContentTitle("ORVO VPN")
             .setContentText(text)
             .setContentIntent(content)
             .setWhen(if (state == "connected") prefs.getLong("connected_at", startedAt) else startedAt)

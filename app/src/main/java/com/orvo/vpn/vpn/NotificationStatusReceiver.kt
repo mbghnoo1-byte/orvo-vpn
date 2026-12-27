@@ -18,7 +18,7 @@ class NotificationStatusReceiver : BroadcastReceiver() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             manager.createNotificationChannel(
-                NotificationChannel(CHANNEL_ID, "أوريفو VPN", NotificationManager.IMPORTANCE_LOW)
+                NotificationChannel(CHANNEL_ID, "ORVO VPN", NotificationManager.IMPORTANCE_LOW)
             )
         }
         val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -48,7 +48,7 @@ class NotificationStatusReceiver : BroadcastReceiver() {
         val connectedAt = event.getLongExtra(EXTRA_CONNECTED_AT, 0L)
         val notification = builder
             .setSmallIcon(R.drawable.ic_launcher_foreground)
-            .setContentTitle("أوريفو VPN")
+            .setContentTitle("ORVO VPN")
             .setContentText(text)
             .setContentIntent(activity)
             .setWhen(if (status == "connected" && connectedAt > 0L) connectedAt else System.currentTimeMillis())

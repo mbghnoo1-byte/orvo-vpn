@@ -42,11 +42,11 @@ class AppStore(context: Context) {
             mtuOption = runCatching {
                 MtuOption.valueOf(prefs[Keys.MTU_OPTION] ?: "AUTO")
             }.getOrDefault(MtuOption.AUTO),
-            defaultUsername = prefs[Keys.DEFAULT_USERNAME].orEmpty(),
-            defaultPassword = prefs[Keys.DEFAULT_PASSWORD].orEmpty(),
+            defaultUsername = SecureCrypto.decrypt(prefs[Keys.DEFAULT_USERNAME].orEmpty()),
+            defaultPassword = SecureCrypto.decrypt(prefs[Keys.DEFAULT_PASSWORD].orEmpty()),
             disallowedApplications = prefs[Keys.DISALLOWED_APPS].orEmpty()
                 .split('\n').filter(String::isNotBlank),
-            localImports = decodeImports(prefs[Keys.LOCAL_IMPORTS].orEmpty())
+            localImports = decodeImports(SecureCrypto.decrypt(prefs[Keys.LOCAL_IMPORTS].orEmpty()))
         )
     }
 
@@ -71,10 +71,10 @@ class AppStore(context: Context) {
             prefs[Keys.DNS_OPTION] = settings.dnsOption.name
             prefs[Keys.IPV6_LEAK_PROTECTION] = settings.ipv6LeakProtection
             prefs[Keys.MTU_OPTION] = settings.mtuOption.name
-            prefs[Keys.DEFAULT_USERNAME] = settings.defaultUsername
-            prefs[Keys.DEFAULT_PASSWORD] = settings.defaultPassword
+            prefs[Keys.DEFAULT_USERNAME] = SecureCrypto.encrypt(settings.defaultUsername)
+            prefs[Keys.DEFAULT_PASSWORD] = SecureCrypto.encrypt(settings.defaultPassword)
             prefs[Keys.DISALLOWED_APPS] = settings.disallowedApplications.joinToString("\n")
-            prefs[Keys.LOCAL_IMPORTS] = encodeImports(settings.localImports)
+            prefs[Keys.LOCAL_IMPORTS] = SecureCrypto.encrypt(encodeImports(settings.localImports))
         }
     }
 
