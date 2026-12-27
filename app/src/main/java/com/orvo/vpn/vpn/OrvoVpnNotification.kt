@@ -23,6 +23,7 @@ class OrvoVpnNotification(
 
     override fun start() {
         startedAt = System.currentTimeMillis()
+        DiagLogger.log(service, "svc", "Notification.start() in :openvpn")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             notificationManager.createNotificationChannel(
                 NotificationChannel(CHANNEL_ID, "ORVO VPN", NotificationManager.IMPORTANCE_LOW).apply {
@@ -39,6 +40,7 @@ class OrvoVpnNotification(
     }
 
     override fun stop() {
+        DiagLogger.log(service, "svc", "Notification.stop() in :openvpn")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             service.stopForeground(Service.STOP_FOREGROUND_REMOVE)
         } else {

@@ -164,6 +164,7 @@ private fun OrvoApp() {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 controller.syncState()
+                controller.refreshLogs()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -189,10 +190,22 @@ private fun OrvoApp() {
     val startConnection: (Server?) -> Unit = { targetServer ->
         val ranked = servers.sortedByDescending { it.autoRankScore(settings.preferredProtocol) }
         val current = targetServer ?: selected ?: ranked.firstOrNull()
-        val available = if (settings.autoBest && targetServer == null) {
-            ranked
+        val sameCountry = if (current != null && (!settings.autoBest || targetServer != null)) {
+            ranked.filter { it.countryCode.equals(current.countryCode, ignoreCase = true) }
         } else {
-            listOfNotNull(current) + ranked.filterNot { it.id == current?.id }
+            emptyList()
+        }
+        val pool = if (sameCountry.isNotEmpty()) {
+            listOfNotNull(current) + sameCountry.filterNot { it.id == current?.id }
+        } else {
+            ranked
+        }
+        val available = if (settings.preferredProtocol == PreferredProtocol.AUTO && pool.size > 3) {
+            val topTcp = pool.filter { it.protocol == "TCP" }.take(3)
+            val topUdp = pool.filter { it.protocol == "UDP" }.take(2)
+            (topTcp + topUdp + pool).distinctBy(Server::id)
+        } else {
+            pool
         }
         val withCredentials = available.map { server ->
             val user = settings.defaultUsername.ifBlank { server.username }
@@ -208,6 +221,7 @@ private fun OrvoApp() {
             dnsOption = settings.dnsOption,
             ipv6LeakProtection = settings.ipv6LeakProtection,
             mtuOption = settings.mtuOption,
+            compatibilityMode = settings.compatibilityMode,
             onPermissionRequired = { vpnPermissionLauncher.launch(it) },
             onError = { errorMessage = it }
         )
@@ -992,6 +1006,9 @@ private fun SettingsScreen(
                     AnimatedVisibility(visible = advancedExpanded) {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             HorizontalDivider(color = OrvoColors.Border)
+                            SettingSwitch("وضع التوافق (إعدادات السيرفر بدون إضافات)", settings.compatibilityMode) {
+                                save(settings.copy(compatibilityMode = it))
+                            }
                             Text("مصادر السيرفرات", color = OrvoColors.SecondaryText, fontSize = 12.sp)
                             SettingSwitch("VPN Gate", settings.useVpnGate) { save(settings.copy(useVpnGate = it)) }
                             SettingSwitch("خلاصة JSON عن بُعد", settings.useRemoteFeed) { save(settings.copy(useRemoteFeed = it)) }

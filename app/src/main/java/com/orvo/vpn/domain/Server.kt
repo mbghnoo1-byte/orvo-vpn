@@ -57,6 +57,7 @@ data class AppSettings(
     val dnsOption: DnsOption = DnsOption.AUTO,
     val ipv6LeakProtection: Boolean = true,
     val mtuOption: MtuOption = MtuOption.AUTO,
+    val compatibilityMode: Boolean = false,
     val defaultUsername: String = "",
     val defaultPassword: String = "",
     val disallowedApplications: List<String> = emptyList(),
@@ -69,11 +70,12 @@ fun Server.autoRankScore(preferredProtocol: PreferredProtocol): Double {
         preferredProtocol.name == protocol -> 6.0
         else -> 0.0
     }
+    val portBoost = if (port == 443) 8.0 else 0.0
     return kotlin.math.ln(speedMbps + 1.0) * 18.0 -
         pingMs.coerceAtLeast(0) * 0.025 -
         sessions.coerceAtLeast(0) * 0.18 +
         uptimeHours.coerceAtMost(24.0 * 30) * 0.025 +
-        protocolBoost + (score.coerceAtLeast(0) / 1_000_000.0).coerceAtMost(2.0)
+        protocolBoost + portBoost + (score.coerceAtLeast(0) / 1_000_000.0).coerceAtMost(2.0)
 }
 
 fun String.sanitizeDisplayText(): String = filterNot { ch ->

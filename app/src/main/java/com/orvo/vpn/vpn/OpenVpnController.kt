@@ -49,6 +49,7 @@ class OpenVpnController(context: Context) {
     private var dnsOption: DnsOption = DnsOption.AUTO
     private var ipv6LeakProtection: Boolean = true
     private var mtuOption: MtuOption = MtuOption.AUTO
+    private var compatibilityMode: Boolean = false
     private var candidateIndex = 0
     private var attemptId = 0
     private var attemptInProgress = false
@@ -69,14 +70,17 @@ class OpenVpnController(context: Context) {
     }
 
     fun clearLogs() {
+        DiagLogger.clear(appContext)
         mutableLogs.value = emptyList()
     }
 
+    fun refreshLogs() {
+        mutableLogs.value = DiagLogger.readAll(appContext)
+    }
+
     private fun logDiag(message: String) {
-        val ts = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
-        val entry = "[$ts] $message"
-        val current = mutableLogs.value
-        mutableLogs.value = (current + entry).takeLast(MAX_LOG_ENTRIES)
+        DiagLogger.log(appContext, "ctl", message)
+        mutableLogs.value = DiagLogger.readAll(appContext)
     }
 
     fun syncState() {
@@ -109,6 +113,7 @@ class OpenVpnController(context: Context) {
         dnsOption: DnsOption = DnsOption.AUTO,
         ipv6LeakProtection: Boolean = true,
         mtuOption: MtuOption = MtuOption.AUTO,
+        compatibilityMode: Boolean = false,
         onPermissionRequired: (Intent) -> Unit,
         onError: (String) -> Unit
     ) {
@@ -127,6 +132,7 @@ class OpenVpnController(context: Context) {
         this.dnsOption = dnsOption
         this.ipv6LeakProtection = ipv6LeakProtection
         this.mtuOption = mtuOption
+        this.compatibilityMode = compatibilityMode
         this.errorCallback = onError
         this.restoreActiveState = false
 
@@ -218,26 +224,36 @@ class OpenVpnController(context: Context) {
             .edit().putString("status", "connecting").remove("connected_at").apply()
         publishNotification("connecting")
 
-        val (finalConfig, appliedOptions) = OvpnConfig.applyNetworkOptions(
-            config = server.config,
-            dns = dnsOption,
-            ipv6LeakProtection = ipv6LeakProtection,
-            mtuOption = mtuOption
-        )
+        val (finalConfig, appliedOptions) = if (compatibilityMode) {
+            server.config to listOf("compat-mode")
+        } else {
+            OvpnConfig.applyNetworkOptions(
+                config = server.config,
+                dns = dnsOption,
+                ipv6LeakProtection = ipv6LeakProtection,
+                mtuOption = mtuOption
+            )
+        }
         logDiag("Attempt #$currentAttempt (${candidateIndex + 1}/${candidates.size}): ${server.countryCode} ${server.protocol}:${server.port} [${appliedOptions.joinToString(", ")}]")
 
-        OpenVPNService.startService(
-            appContext,
-            OpenVPNConfig(
-                name = server.name,
-                host = server.host,
-                port = server.port,
-                type = if (server.protocol == "TCP") "tcp-client" else "udp",
-                configuration = finalConfig
-            ),
-            OrvoVpnNotification::class.java.name,
-            allowedApps.toTypedArray()
-        )
+        runCatching {
+            OpenVPNService.startService(
+                appContext,
+                OpenVPNConfig(
+                    name = server.name,
+                    host = server.host,
+                    port = server.port,
+                    type = if (server.protocol == "TCP") "tcp-client" else "udp",
+                    configuration = finalConfig
+                ),
+                OrvoVpnNotification::class.java.name,
+                allowedApps.toTypedArray()
+            )
+        }.onFailure { err ->
+            logDiag("startService failed: ${err.javaClass.simpleName}: ${err.message}")
+            tryNext("تعذر تشغيل خدمة VPN")
+            return
+        }
         timeoutJob?.cancel()
         timeoutJob = scope.launch {
             delay(CONNECT_TIMEOUT_MS)
@@ -334,7 +350,7 @@ class OpenVpnController(context: Context) {
         OpenVPNService.stopService(appContext)
         candidateIndex++
         scope.launch {
-            delay(700)
+            delay(1_800)
             if (!manualDisconnect) {
                 startEngine()
             }

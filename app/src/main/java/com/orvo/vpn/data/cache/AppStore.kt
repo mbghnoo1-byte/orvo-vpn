@@ -42,6 +42,7 @@ class AppStore(context: Context) {
             mtuOption = runCatching {
                 MtuOption.valueOf(prefs[Keys.MTU_OPTION] ?: "AUTO")
             }.getOrDefault(MtuOption.AUTO),
+            compatibilityMode = prefs[Keys.COMPATIBILITY_MODE] ?: false,
             defaultUsername = SecureCrypto.decrypt(prefs[Keys.DEFAULT_USERNAME].orEmpty()),
             defaultPassword = SecureCrypto.decrypt(prefs[Keys.DEFAULT_PASSWORD].orEmpty()),
             disallowedApplications = prefs[Keys.DISALLOWED_APPS].orEmpty()
@@ -71,6 +72,7 @@ class AppStore(context: Context) {
             prefs[Keys.DNS_OPTION] = settings.dnsOption.name
             prefs[Keys.IPV6_LEAK_PROTECTION] = settings.ipv6LeakProtection
             prefs[Keys.MTU_OPTION] = settings.mtuOption.name
+            prefs[Keys.COMPATIBILITY_MODE] = settings.compatibilityMode
             prefs[Keys.DEFAULT_USERNAME] = SecureCrypto.encrypt(settings.defaultUsername)
             prefs[Keys.DEFAULT_PASSWORD] = SecureCrypto.encrypt(settings.defaultPassword)
             prefs[Keys.DISALLOWED_APPS] = settings.disallowedApplications.joinToString("\n")
@@ -190,6 +192,7 @@ class AppStore(context: Context) {
         val DNS_OPTION = stringPreferencesKey("dns_option")
         val IPV6_LEAK_PROTECTION = androidx.datastore.preferences.core.booleanPreferencesKey("ipv6_leak_protection")
         val MTU_OPTION = stringPreferencesKey("mtu_option")
+        val COMPATIBILITY_MODE = androidx.datastore.preferences.core.booleanPreferencesKey("compatibility_mode")
         val DEFAULT_USERNAME = stringPreferencesKey("default_username")
         val DEFAULT_PASSWORD = stringPreferencesKey("default_password")
         val DISALLOWED_APPS = stringPreferencesKey("disallowed_apps")
