@@ -56,7 +56,7 @@ The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`. GitHub 
 
 ## Privacy
 
-VPN Gate relays are public servers operated by third-party volunteers. Their operators may observe traffic that traverses those relays; avoid sending sensitive information through untrusted servers. ORVO-VPN does not collect user data.
+VPN Gate relays are public servers operated by third-party volunteers. Their operators may observe traffic that traverses those relays; avoid sending sensitive information through untrusted servers. ORVO-VPN does not collect user data. Saved credentials, imported profiles, and the cached server list are encrypted locally with Android Keystore-backed AES-GCM. Clearing the server cache also clears its last-updated timestamp.
 
 ## Limitations
 
