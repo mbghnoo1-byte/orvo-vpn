@@ -52,7 +52,7 @@ class AppStore(context: Context) {
     }
 
     val cachedServers: Flow<List<Server>> = dataStore.data.map { prefs ->
-        decodeServers(prefs[Keys.SERVER_CACHE].orEmpty())
+        decodeServers(SecureCrypto.decrypt(prefs[Keys.SERVER_CACHE].orEmpty()))
     }
 
     val lastUpdatedAt: Flow<Long> = dataStore.data.map { prefs ->
@@ -81,14 +81,21 @@ class AppStore(context: Context) {
     }
 
     suspend fun saveServers(servers: List<Server>) {
+        val serialized = encodeServers(servers)
+        val encrypted = SecureCrypto.encrypt(serialized)
+        // Keep the previous cache if the Android Keystore is temporarily unavailable.
+        if (serialized.isNotEmpty() && encrypted.isEmpty()) return
         dataStore.edit {
-            it[Keys.SERVER_CACHE] = encodeServers(servers)
+            it[Keys.SERVER_CACHE] = encrypted
             it[Keys.LAST_UPDATED_AT] = System.currentTimeMillis()
         }
     }
 
     suspend fun clearCache() {
-        dataStore.edit { it.remove(Keys.SERVER_CACHE) }
+        dataStore.edit {
+            it.remove(Keys.SERVER_CACHE)
+            it.remove(Keys.LAST_UPDATED_AT)
+        }
     }
 
     suspend fun readSettings(): AppSettings = settings.first()

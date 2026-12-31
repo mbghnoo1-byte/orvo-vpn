@@ -2,7 +2,7 @@
 
 - Android application: Kotlin, Jetpack Compose, Material 3; package `com.orvo.vpn`.
 - `data/providers`: VPN Gate CSV, Remote JSON, and imported `.ovpn` providers.
-- `data/cache`: DataStore-backed settings and parsed server cache.
+- `data/cache`: DataStore-backed settings and parsed server cache; credentials, imported profiles, and the server cache use Android Keystore-backed AES-GCM.
 - `domain`: server/settings models, ranking, and OpenVPN config sanitation.
 - `vpn`: OpenVPN 3 Android engine integration, lifecycle, failover, and notification.
 - `ui`: Arabic RTL Compose screens and the shared theme.
